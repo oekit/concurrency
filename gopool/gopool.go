@@ -75,17 +75,19 @@ type Pool struct {
 }
 
 // NewPool 创建名为 name 的池；opts 为空或字段零值时取默认值。
+// 多个 opt 按序叠加（后者的非零字段覆盖前者），此前只读 opts[0]
+// 静默丢弃其余——调用方传了配置却不生效是最恶的缺省（#399）。
 func NewPool(name string, opts ...PoolOption) *Pool {
 	opt := DefaultPoolOption()
-	if len(opts) > 0 {
-		if opts[0].MaxIdleWorkers > 0 {
-			opt.MaxIdleWorkers = opts[0].MaxIdleWorkers
+	for _, o := range opts {
+		if o.MaxIdleWorkers > 0 {
+			opt.MaxIdleWorkers = o.MaxIdleWorkers
 		}
-		if opts[0].WorkerMaxAge > 0 {
-			opt.WorkerMaxAge = opts[0].WorkerMaxAge
+		if o.WorkerMaxAge > 0 {
+			opt.WorkerMaxAge = o.WorkerMaxAge
 		}
-		if opts[0].TaskChanBuffer > 0 {
-			opt.TaskChanBuffer = opts[0].TaskChanBuffer
+		if o.TaskChanBuffer > 0 {
+			opt.TaskChanBuffer = o.TaskChanBuffer
 		}
 	}
 	p := &Pool{
