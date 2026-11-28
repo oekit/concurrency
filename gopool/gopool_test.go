@@ -306,3 +306,24 @@ func TestPool_AgedWorkerExitDrainsBacklog(t *testing.T) {
 		}
 	}
 }
+
+// TestNewPool_MultipleOpts 叠加（#399）：此前只读 opts[0]，opts[1:] 静默
+// 丢弃——多 opt 调用方的配置不生效且无告警。按序叠加、后者非零字段覆盖前者。
+func TestNewPool_MultipleOpts(t *testing.T) {
+	p := NewPool("multi-opt",
+		PoolOption{MaxIdleWorkers: 8, TaskChanBuffer: 32},
+		PoolOption{WorkerMaxAge: time.Second},
+		PoolOption{TaskChanBuffer: 64},
+	)
+	if p.opt.MaxIdleWorkers != 8 {
+		t.Errorf("MaxIdleWorkers = %d, want 8（opts[0] 生效）", p.opt.MaxIdleWorkers)
+	}
+	if p.opt.WorkerMaxAge != time.Second {
+		t.Errorf("WorkerMaxAge = %v, want %v（opts[1] 生效——修复前被丢弃）",
+			p.opt.WorkerMaxAge, time.Second)
+	}
+	if p.opt.TaskChanBuffer != 64 {
+		t.Errorf("TaskChanBuffer = %d, want 64（opts[2] 覆盖 opts[0]）", p.opt.TaskChanBuffer)
+	}
+	p.Close(context.Background())
+}
