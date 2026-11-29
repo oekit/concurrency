@@ -27,13 +27,13 @@
 package httpx
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/oekit/concurrency/breaker"
+	"github.com/oekit/pkg/contextx"
 )
 
 // ErrNoRetryAfter 是 RetryAfterHint 在错误未携带建议时返回的包装哨兵
@@ -157,10 +157,7 @@ func hint(err error) (time.Duration, bool) {
 //     那是调用方自己在收手，重试无意义（否则关停时退避循环会重试到预算耗尽）；
 //   - 其余（连接失败、超时等）→ true。
 func IsTransportRetryable(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	return true
+	return !contextx.IsCancellation(err)
 }
 
 // Classifier 返回可直接塞进 retry.Config.Retryable 的判定函数：
