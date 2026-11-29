@@ -1,3 +1,6 @@
+## [Unreleased]
+
+- **BREAKING**（refactor）：ratelimit 三处 Close 对齐「Close(ctx) error + sync.Once」仓规（matrix-tools code_pattern_gate B1，2026-11-28 治理波存量燃尽）——`KeyedLimiterOf.Close` / `KeyedLimiter.Close` / `LockoutOf.Close` / `Lockout` 从 `Close()` 改为 `Close(ctx context.Context) error`（组件自身方法体补 sync.Once，幂等下探收编进 keyedTTLRegistry 的 closeOnce 双层守卫；`*keyedTTLRegistry[K,E].Close` 私有签名同步 canonical）。停机语义不变（关 done，清扫循环 select 立即退出，无排空窗口），错误恒 nil。迁移：调用点 `x.Close()` → `x.Close(ctx)`（无业务 ctx 用 context.Background()）。仓内调用点已同步（含测试）。
 ## [v0.41.1] — 2026-11-30
 
 - - refactor: addJitter 委托 timex.AddJitter + retry/httpx 取消判定内联改 contextx.IsCancellation（pkg#628 消费方迁移，2026-11-30 深挖审计）——addJitter 此前与 pkg/httpjson 逐字双生（注释互指却各持一份），饱和语义逐字保持（随机流 v1→v2，jitter 非确定性无行为契约）；IsTransportRetryable 等价改写。pkg 地板 v0.62.0→v0.64.0。

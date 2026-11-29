@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+
 	"testing"
 	"time"
 )
@@ -42,7 +44,7 @@ func TestKeyedLimiter_CleanupSurvivesTinyTTL(t *testing.T) {
 	kl := NewKeyedLimiter(func() Limiter {
 		return NewTokenBucket(10, 20)
 	}, time.Nanosecond)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.Allow("k") {
 		t.Fatal("first request should pass")
@@ -63,7 +65,7 @@ func TestLockout_CleanupSurvivesTinyIdleTTL(t *testing.T) {
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
 		c.IdleTTL = time.Nanosecond
 	})
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	if locked, _ := lo.RecordFailure("k"); locked {
 		t.Fatal("failure 1 must not lock (threshold 3)")

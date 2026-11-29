@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+
 	"testing"
 	"time"
 )
@@ -21,7 +23,7 @@ func TestKeyedLimiterByFunc_FactoryNilNotRegistered(t *testing.T) {
 		return NewSlidingWindow(time.Minute, 10)
 	},
 		WithIdleTTL[string](time.Minute), WithMaxEntries[string](1))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if l := kl.Get("ghost"); l != nil {
 		t.Fatalf("factory 返回 nil 时 Get 应返回 nil，got %v", l)

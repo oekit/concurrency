@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+
 	"errors"
 	"testing"
 	"time"
@@ -106,7 +108,7 @@ func TestKeyedLimiter_Allow(t *testing.T) {
 	kl := NewKeyedLimiter(func() Limiter {
 		return NewTokenBucket(2, 2)
 	}, time.Minute)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	// key1 的前 2 个请求应该允许
 	if !kl.Allow("key1") {
@@ -131,7 +133,7 @@ func TestKeyedLimiter_Len(t *testing.T) {
 	kl := NewKeyedLimiter(func() Limiter {
 		return NewTokenBucket(10, 10)
 	}, time.Minute)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	kl.Allow("key1")
 	kl.Allow("key2")
@@ -146,7 +148,7 @@ func TestKeyedLimiter_Delete(t *testing.T) {
 	kl := NewKeyedLimiter(func() Limiter {
 		return NewTokenBucket(10, 10)
 	}, time.Minute)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	kl.Allow("key1")
 	kl.Delete("key1")

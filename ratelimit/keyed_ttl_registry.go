@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -208,8 +209,11 @@ func (r *keyedTTLRegistry[K, E]) cleanup() {
 }
 
 // Close 停止后台清扫 goroutine。可安全重复调用（closeOnce 幂等）。
-func (r *keyedTTLRegistry[K, E]) Close() {
+// 签名对齐仓规「Close(ctx) error」（ctx 暂不参与有界化：停机即关 done，
+// 清扫循环经 select 立即退出，无排空窗口）。
+func (r *keyedTTLRegistry[K, E]) Close(_ context.Context) error {
 	r.closeOnce.Do(func() {
 		close(r.done)
 	})
+	return nil
 }
