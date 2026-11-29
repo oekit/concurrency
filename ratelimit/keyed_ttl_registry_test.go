@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+
 	"sync"
 	"testing"
 	"time"
@@ -35,7 +37,7 @@ func TestKeyedLimiter_RegistrySkeletonEquivalence(t *testing.T) {
 			evictedKeys = append(evictedKeys, key)
 			lastIdle = idle
 		}))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	// 1) 表满 sweep-on-pressure：k1 空闲过期后 k2 经护栏回收腾位登记成功
 	if kl.Get("k1") == nil {
@@ -76,8 +78,8 @@ func TestKeyedLimiter_RegistrySkeletonEquivalence(t *testing.T) {
 	mu.Unlock()
 
 	// 3) Close 幂等：重复调用不 panic；Close 仅停清扫协程，登记/查询照常
-	kl.Close()
-	kl.Close()
+	kl.Close(context.Background())
+	kl.Close(context.Background())
 	if kl.Get("k2") == nil {
 		t.Fatal("Close 后 Get 仍应可用（仅清扫协程退场，与收编前一致）")
 	}
@@ -94,7 +96,7 @@ func TestLockout_RegistrySkeletonEquivalence(t *testing.T) {
 		c.LockDuration = 15 * time.Minute // 拉长锁定，覆盖后文观测窗口
 		c.IdleTTL = 2 * time.Millisecond  // 清扫节奏 ttl/2=1ms，真实 ticker 快
 	})
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	// 铺表：a(T0) 单样本；b(T0+8m) 三样本触发锁定至 T0+23m
 	if locked, _ := lo.RecordFailure("a"); locked {
@@ -156,8 +158,8 @@ func TestLockout_RegistrySkeletonEquivalence(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool { return lo.Len() == 0 })
 
 	// 4) Close 幂等：重复调用不 panic；Close 后登记/查询语义不变
-	lo.Close()
-	lo.Close()
+	lo.Close(context.Background())
+	lo.Close(context.Background())
 	if locked, _ := lo.RecordFailure("z"); locked {
 		t.Fatal("Close 后 RecordFailure 仍应可用（仅清扫协程退场，与收编前一致）")
 	}

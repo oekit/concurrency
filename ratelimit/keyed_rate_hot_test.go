@@ -16,7 +16,7 @@ func TestKeyedLimiter_ReplaceIfChanged(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(1, 1)
 	})
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	// 新 key：登记并返回 true
 	if !kl.ReplaceIfChanged("k", 100, NewSlidingWindow(time.Second, 100)) {
@@ -81,7 +81,7 @@ func TestKeyedLimiter_AllowWithRate(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(1, 1)
 	})
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	bucketOf := func(perMin int64) Limiter {
 		builds.Add(1)
@@ -142,7 +142,7 @@ func TestKeyedLimiter_AllowWithRate_Guardrail(t *testing.T) {
 		WithMaxEntries[string](1),
 		WithIdleTTL[string](time.Hour),
 	)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.AllowWithRate("a", 10, func() Limiter { return NewTokenBucket(10, 10) }) {
 		t.Fatal("first key should register")
@@ -164,7 +164,7 @@ func TestKeyedLimiter_AllowWithRate_Concurrent(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(1000, 1000)
 	})
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	var wg sync.WaitGroup
 	for range 50 {
@@ -187,7 +187,7 @@ func TestKeyedLimiter_AllowWithRate_Concurrent(t *testing.T) {
 // TestKeyedLimiter_CurrentRate 元数据出口：factory/Create/Replace 路径无元数据。
 func TestKeyedLimiter_CurrentRate(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter { return NewTokenBucket(1, 1) })
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if _, ok := kl.CurrentRate("missing"); ok {
 		t.Fatal("missing key must report no rate")
@@ -220,7 +220,7 @@ func TestKeyedLimiter_EvictCallback_BackgroundSweep(t *testing.T) {
 		WithIdleTTL[string](30*time.Millisecond),
 		WithEvictCallback[string](func(key string, idle time.Duration) { ch <- evict{key, idle} }),
 	)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.Allow("user:1") {
 		t.Fatal("should allow")
@@ -259,7 +259,7 @@ func TestKeyedLimiter_EvictCallback_SweepOnPressure(t *testing.T) {
 		WithIdleTTL[string](30*time.Millisecond),
 		WithEvictCallback[string](func(key string, idle time.Duration) { ch <- evict{key, idle} }),
 	)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	kl.Allow("a") // 登记唯一名额
 	time.Sleep(60 * time.Millisecond)
@@ -298,7 +298,7 @@ func TestKeyedLimiter_EvictCallback_PanicAbsorbed(t *testing.T) {
 			panic("callback boom")
 		}),
 	)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	kl.Allow("a")
 	select {

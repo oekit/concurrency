@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+
 	"sync"
 	"testing"
 	"time"
@@ -70,7 +72,7 @@ func TestLockout_ConfigValidation(t *testing.T) {
 func TestLockout_TripsAndExpires(t *testing.T) {
 	clock := &fakeLockClock{t: lockoutStart}
 	lo := newTestLockout(clock, nil)
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	if locked, remain := lo.RecordFailure("k"); locked {
 		t.Fatalf("failure 1 locked=%v remain=%v, want unlocked", locked, remain)
@@ -109,7 +111,7 @@ func TestLockout_TripsAndExpires(t *testing.T) {
 func TestLockout_WindowSliding(t *testing.T) {
 	clock := &fakeLockClock{t: lockoutStart}
 	lo := newTestLockout(clock, nil)
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	// 老化路径：t0 失败 → 推进 11m（超窗口 10m，样本老化）→ 两次失败仍不锁定
 	if locked, _ := lo.RecordFailure("age"); locked {
@@ -126,7 +128,7 @@ func TestLockout_WindowSliding(t *testing.T) {
 	// 滑动路径：t0/9m 失败两次 → 9m+1s 第三次（三样本全在 10m 窗口内）→ 锁定
 	clock2 := &fakeLockClock{t: lockoutStart}
 	lo2 := newTestLockout(clock2, nil)
-	defer lo2.Close()
+	defer lo2.Close(context.Background())
 	_, _ = lo2.RecordFailure("slide")
 	clock2.Advance(9 * time.Minute)
 	if locked, _ := lo2.RecordFailure("slide"); locked {
@@ -143,7 +145,7 @@ func TestLockout_WindowSliding(t *testing.T) {
 func TestLockout_ResetClearsFailuresAndLock(t *testing.T) {
 	clock := &fakeLockClock{t: lockoutStart}
 	lo := newTestLockout(clock, nil)
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	lo.Reset("ghost") // no-op，不 panic
 
@@ -177,7 +179,7 @@ func TestLockout_ResetClearsFailuresAndLock(t *testing.T) {
 func TestLockout_RepeatOffenderReLocks(t *testing.T) {
 	clock := &fakeLockClock{t: lockoutStart}
 	lo := newTestLockout(clock, func(c *LockoutConfig) { c.LockDuration = 2 * time.Minute })
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	for i := range 3 {
 		locked, _ := lo.RecordFailure("k")
@@ -197,7 +199,7 @@ func TestLockout_RepeatOffenderReLocks(t *testing.T) {
 func TestLockout_NoExtendWhileLocked(t *testing.T) {
 	clock := &fakeLockClock{t: lockoutStart}
 	lo := newTestLockout(clock, nil)
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	for range 3 {
 		_, _ = lo.RecordFailure("k")
@@ -216,7 +218,7 @@ func TestLockout_MaxEntriesFailsOpen(t *testing.T) {
 		c.MaxEntries = 1
 		c.IdleTTL = time.Hour // 防清扫抢先
 	})
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	_, _ = lo.RecordFailure("a") // 登记 "a"
 	if locked, _ := lo.RecordFailure("b"); locked {
@@ -246,7 +248,7 @@ func TestLockout_LockedEntrySurvivesIdleSweep(t *testing.T) {
 		c.MaxEntries = 1
 		c.IdleTTL = 30 * time.Millisecond
 	})
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	if locked, _ := lo.RecordFailure("a"); !locked {
 		t.Fatal("threshold=1 must lock on first failure")
@@ -296,7 +298,7 @@ func TestLockout_WindowSurvivesIdleReclaim(t *testing.T) {
 		c.LockDuration = time.Minute
 		c.IdleTTL = 200 * time.Millisecond
 	})
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	for i := 1; i <= 5; i++ {
 		if i > 1 {
@@ -323,7 +325,7 @@ func TestLockout_AgedOutSampleStillReclaimed(t *testing.T) {
 		c.Threshold = 5
 		c.IdleTTL = 200 * time.Millisecond
 	})
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	if locked, _ := lo.RecordFailure("alice"); locked {
 		t.Fatal("failure 1 must not lock")
@@ -343,7 +345,7 @@ func TestLockout_GenericKey(t *testing.T) {
 	lo := NewLockoutOf[uint](LockoutConfig{
 		Window: time.Minute, Threshold: 2, LockDuration: time.Minute, Now: clock.Now,
 	})
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	_, _ = lo.RecordFailure(42)
 	if locked, _ := lo.RecordFailure(42); !locked {
@@ -363,7 +365,7 @@ func TestLockout_ConcurrentHammer(t *testing.T) {
 		MaxEntries: 64, Now: clock.Now,
 	}
 	lo := NewLockoutOf[int](cfg)
-	defer lo.Close()
+	defer lo.Close(context.Background())
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})

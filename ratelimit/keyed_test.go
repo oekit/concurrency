@@ -12,7 +12,7 @@ func TestKeyedLimiter_GenericUintKey(t *testing.T) {
 	kl := NewKeyedLimiterOf[uint](func() Limiter {
 		return NewTokenBucket(2, 2)
 	}, WithIdleTTL[uint](time.Minute))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.Allow(42) {
 		t.Fatal("channel 42 first should pass")
@@ -37,7 +37,7 @@ func TestKeyedLimiter_MaxEntriesGuards(t *testing.T) {
 		WithIdleTTL[string](time.Hour), // 防止清理抢先
 		WithOverCapRetryAfter[string](60*time.Second),
 	)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.Allow("a") || !kl.Allow("b") {
 		t.Fatal("registered keys should pass")
@@ -72,7 +72,7 @@ func TestKeyedLimiter_MaxEntriesReclaimsIdle(t *testing.T) {
 		WithMaxEntries[string](2),
 		WithIdleTTL[string](20*time.Millisecond),
 	)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	kl.Allow("old1")
 	kl.Allow("old2")
@@ -88,7 +88,7 @@ func TestKeyedLimiter_AllowWithRetryAfter_NoConsume(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(1, 1) // 1 rps, burst 1
 	})
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if wait, ok := kl.AllowWithRetryAfter("k"); !ok || wait != 0 {
 		t.Fatalf("first should allow immediately, got ok=%v wait=%v", ok, wait)
@@ -113,7 +113,7 @@ func TestKeyedLimiter_ReplaceHotReload(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(1, 1)
 	})
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	// 消耗默认桶
 	kl.Allow("chan")
@@ -132,8 +132,8 @@ func TestKeyedLimiter_ReplaceHotReload(t *testing.T) {
 
 func TestKeyedLimiterOf_CloseIdempotent(t *testing.T) {
 	kl := NewKeyedLimiterOf[int](func() Limiter { return NewTokenBucket(1, 1) })
-	kl.Close()
-	kl.Close() // 必须安全
+	kl.Close(context.Background())
+	kl.Close(context.Background()) // 必须安全
 }
 
 func TestTokenBucket_RetryAfter(t *testing.T) {
@@ -165,7 +165,7 @@ func TestKeyedLimiter_Create_GuardedAndAtomic(t *testing.T) {
 		WithMaxEntries[string](2),
 		WithIdleTTL[string](20*time.Millisecond),
 	)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.Create("a", NewTokenBucket(5, 5)) {
 		t.Fatal("create a should succeed")
@@ -221,7 +221,7 @@ func TestKeyedLimiter_Create_Concurrent(t *testing.T) {
 	kl := NewKeyedLimiterOf[int](func() Limiter {
 		return NewTokenBucket(10, 10)
 	}, WithMaxEntries[int](8))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	var success atomic.Int64
 	var wg sync.WaitGroup
@@ -249,7 +249,7 @@ func TestKeyedLimiter_ReplaceRespectsMaxEntries(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(10, 1)
 	}, WithMaxEntries[string](2), WithIdleTTL[string](time.Hour))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.Create("k1", NewTokenBucket(10, 1)) {
 		t.Fatal("护栏内登记 k1 应成功")
@@ -299,7 +299,7 @@ func TestKeyedLimiter_AllowWithRetryAfter_SlidingWindowProbe(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewSlidingWindow(time.Hour, 2)
 	})
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	// 打满窗口
 	if !kl.Allow("k") {
@@ -346,7 +346,7 @@ func TestKeyedLimiter_AllowWithRetryAfter_NonProbingFallback(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return &nonProbingLimiter{allow: false}
 	}, WithOverCapRetryAfter[string](7*time.Second))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	wait, ok := kl.AllowWithRetryAfter("k")
 	if ok {

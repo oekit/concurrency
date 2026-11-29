@@ -1,3 +1,7 @@
+## [Unreleased]
+
+- **BREAKING**（refactor）：ratelimit 三处 Close 对齐「Close(ctx) error + sync.Once」仓规（matrix-tools code_pattern_gate B1，2026-11-28 治理波存量燃尽）——`KeyedLimiterOf.Close` / `KeyedLimiter.Close` / `LockoutOf.Close` / `Lockout` 从 `Close()` 改为 `Close(ctx context.Context) error`（组件自身方法体补 sync.Once，幂等下探收编进 keyedTTLRegistry 的 closeOnce 双层守卫；`*keyedTTLRegistry[K,E].Close` 私有签名同步 canonical）。停机语义不变（关 done，清扫循环 select 立即退出，无排空窗口），错误恒 nil。迁移：调用点 `x.Close()` → `x.Close(ctx)`（无业务 ctx 用 context.Background()）。仓内调用点已同步（含测试）。
+
 ## [v0.41.0] — 2026-11-29
 
 - fix(gopool)!: NewPool 按序应用全部 opts——此前只读 opts[0] 静默丢弃其余（#399）。变参签名承诺可传多个，实现只吃第一个：NewPool("x", opt1, opt2) 里 opt2 全部字段无声失效。改 for range 按序叠加（后者非零字段覆盖前者），补多 opt 叠加回归用例（修复前必红）。零值仍取默认，既有单 opt 调用方行为不变。

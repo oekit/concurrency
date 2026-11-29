@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+
 	"testing"
 	"time"
 )
@@ -87,7 +89,7 @@ func TestTokenBucket_WithTokenClock_KeyedFactory(t *testing.T) {
 	kl := NewKeyedLimiter(func() Limiter {
 		return NewTokenBucket(1, 1, WithTokenClock(clock.Now))
 	}, time.Hour)
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if !kl.Allow("1.2.3.4") {
 		t.Fatal("ip burst must allow once")

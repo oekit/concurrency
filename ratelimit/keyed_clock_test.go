@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+
 	"testing"
 	"time"
 )
@@ -23,7 +25,7 @@ func TestKeyedLimiterClock_SweepOnPressure(t *testing.T) {
 		WithEvictCallback[string](func(key string, idle time.Duration) {
 			evictedKeys = append(evictedKeys, key)
 		}))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if kl.Get("k1") == nil {
 		t.Fatal("k1 首次登记应成功")
@@ -63,7 +65,7 @@ func TestKeyedLimiterClock_BackgroundCleanup(t *testing.T) {
 		// ttl=2ms ⇒ 清扫节奏 ttl/2=1ms（真实 ticker 够快，测试不等长间隔）
 		WithIdleTTL[string](2*time.Millisecond),
 		WithClock[string](clock.Now))
-	defer kl.Close()
+	defer kl.Close(context.Background())
 
 	if kl.Get("k1") == nil {
 		t.Fatal("k1 登记应成功")
@@ -87,7 +89,7 @@ func TestKeyedLimiterClock_NilFallsBackToTimeNow(t *testing.T) {
 		t.Fatal("缺省时钟构造应可用")
 	}
 	kl2 := NewKeyedLimiter(func() Limiter { return NewTokenBucket(1, 1) }, time.Minute)
-	defer kl2.Close()
+	defer kl2.Close(context.Background())
 	if !kl2.Allow("k") {
 		t.Fatal("不带时钟选项的既有构造形态应可用")
 	}

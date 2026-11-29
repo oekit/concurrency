@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+	"sync"
 	"time"
 )
 
@@ -73,6 +75,7 @@ type lockoutEntry struct {
 // 本类型只保留防爆破语义（窗口/阈值/锁定时长/护栏 fail-open 记账）。
 type LockoutOf[K comparable] struct {
 	reg       *keyedTTLRegistry[K, *lockoutEntry]
+	closeOnce sync.Once // Close 防重入（仓规「Close + sync.Once」守卫落在组件自身方法体）
 	window    time.Duration
 	threshold int
 	lockDur   time.Duration
@@ -209,10 +212,17 @@ func (l *LockoutOf[K]) OverCapHits() int64 {
 	return l.overCap
 }
 
-// Close 停止后台清扫 goroutine。可安全重复调用（幂等语义收编进 registry，
-// KeyedLimiterOf 同款，#363）。
-func (l *LockoutOf[K]) Close() {
-	l.reg.Close()
+// Close 停止后台清扫 goroutine。可安全重复调用。
+//
+// 幂等双层：清扫循环与 done 通道的 Once 守卫收编进 registry（KeyedLimiterOf
+// 同款，#363），本方法再套组件自身 sync.Once——仓规「Close(ctx) error +
+// sync.Once」要求守卫落在组件方法体。ctx 暂不参与有界化：停机即关 done，
+// 清扫循环经 select 立即退出，无排空窗口；错误透传 registry 关停结果
+// （恒 nil，registry 关闭 done 无失败口径）。
+func (l *LockoutOf[K]) Close(ctx context.Context) error {
+	var err error
+	l.closeOnce.Do(func() { err = l.reg.Close(ctx) })
+	return err
 }
 
 // reclaimable 是 registry 的条目过期判定（expired 回调）。三条约束：
