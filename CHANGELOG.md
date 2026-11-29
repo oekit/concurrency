@@ -1,3 +1,7 @@
+## [v0.41.1] — 2026-11-30
+
+- - refactor: addJitter 委托 timex.AddJitter + retry/httpx 取消判定内联改 contextx.IsCancellation（pkg#628 消费方迁移，2026-11-30 深挖审计）——addJitter 此前与 pkg/httpjson 逐字双生（注释互指却各持一份），饱和语义逐字保持（随机流 v1→v2，jitter 非确定性无行为契约）；IsTransportRetryable 等价改写。pkg 地板 v0.62.0→v0.64.0。
+
 ## [v0.41.0] — 2026-11-29
 
 - fix(gopool)!: NewPool 按序应用全部 opts——此前只读 opts[0] 静默丢弃其余（#399）。变参签名承诺可传多个，实现只吃第一个：NewPool("x", opt1, opt2) 里 opt2 全部字段无声失效。改 for range 按序叠加（后者非零字段覆盖前者），补多 opt 叠加回归用例（修复前必红）。零值仍取默认，既有单 opt 调用方行为不变。
