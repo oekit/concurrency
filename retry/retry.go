@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/rand"
 	"time"
 
 	"github.com/oekit/pkg/contextx"
+	"github.com/oekit/pkg/timex"
 )
 
 // ErrTimeout Poll 超时（调用方按需区分「条件未达成」与真错误）。
@@ -378,14 +378,12 @@ func jitterSpanRatio(delay time.Duration, ratio float64) int64 {
 // 「delay + 抖动」本身也会溢出：delay 已接近 MaxInt64 时相加得到负 duration
 // → time.After(负数) 立刻返回 → 退避形同虚设（与 pkg/httpjson#45 同源的
 // 失效形态：负延迟既绕开封顶又让该轮零等待）。
+//
+// 实现单源委托 pkg/timex.AddJitter（2026-11-30 深挖审计收编，pkg#628：
+// 与 pkg/httpjson 的逐字双生 + httpx 手写内联三份归一；饱和语义与 span
+// 语义逐字保持，随机流换 math/rand/v2——jitter 本身非确定性，无行为契约）。
 func addJitter(delay time.Duration, n int64) time.Duration {
-	if n <= 0 {
-		return delay
-	}
-	if delay > time.Duration(math.MaxInt64)-time.Duration(n-1) {
-		return time.Duration(math.MaxInt64)
-	}
-	return delay + time.Duration(rand.Int63n(n))
+	return timex.AddJitter(delay, n)
 }
 
 // Poll 按 interval 间隔轮询 cond 直到返回 done 或超过 timeout：cond 返回错误
