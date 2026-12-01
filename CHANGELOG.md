@@ -1,3 +1,7 @@
+## [v0.43.0] — 2026-12-01
+
+- - 2026-12-01 六路审计·弹性族条目 3/4（concurrency#414）：retry.DelayHint 契约裁决钉死——建议命中路径改为封顶直返（**行为修正**：此前「建议值再叠抖动」与 httpx 的「建议不叠」口径互斥且都自称对齐单源，裁决采 httpx 语义：Retry-After 是服务端对限流窗口的直接指令，不叠客户端随机档），Config.DelayHint godoc 钉三段契约（建议覆盖+MaxDelay 封顶+不叠抖动），附实测钉子；retry.IdempotentMethod 新增——RFC 9110 幂等+TRACE 重放安全门方法集单源（httpx idempotentForRetry 与 nns-endpoint methodIdempotent 双副本收编面，消费方随地板波迁移；#129 重放安全语义）
+
 ## [v0.42.0] — 2026-11-30
 
 - **BREAKING**（refactor）：ratelimit 三处 Close 对齐「Close(ctx) error + sync.Once」仓规（matrix-tools code_pattern_gate B1，2026-11-28 治理波存量燃尽，oekit#262 台账项）——`KeyedLimiterOf.Close` / `KeyedLimiter.Close` / `LockoutOf.Close` / `Lockout` 从 `Close()` 改为 `Close(ctx context.Context) error`（组件自身方法体补 sync.Once，幂等下探收编进 keyedTTLRegistry 的 closeOnce 双层守卫；`*keyedTTLRegistry[K,E].Close` 私有签名同步 canonical）。停机语义不变（关 done，清扫循环 select 立即退出，无排空窗口），错误恒 nil。迁移：调用点 `x.Close()` → `x.Close(ctx)`（无业务 ctx 用 context.Background()）。仓内调用点已同步（含测试）。**已知跨仓消费方**：redisx/distlock/guard.go `g.mem.Close()`（Lockout）——随 redisx 地板波迁移 `Close(ctx)`。pkg 地板随迁 v0.65.0。
