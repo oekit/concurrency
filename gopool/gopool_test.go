@@ -157,26 +157,47 @@ func TestPool_WorkerMaxAge(t *testing.T) {
 		p.Go(func() { defer wg.Done() })
 	}
 	wg.Wait()
-	// 老化检查间隔 max(maxage/100, 1ms)=1ms，放宽到 3s 等待全部退出
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if p.CurrentWorkers() == 0 {
-			return
+	// 逐个送「查龄探针」收掉残留 worker：探针在被测 worker 的线程上、紧邻
+	// 本轮查龄前一刻前推共享时钟（同 TestPool_AgedWorkerExitDrainsBacklog 的
+	// 时钟注入手法）⇒ 该 worker 本轮查龄必判超龄退出——老化判定确定性成立，
+	// 不依赖真实 maxage 等待（旧实现轮询 + 10ms sleep 赌真实时间流逝）。
+	// 每轮恰好收掉一个 worker，循环至归零；探针直塞队列（绕开 CtxGo 的
+	// 扩容 spawn），wg 配对 Add 防 bookkeeping 悬空。
+	for i := 0; p.CurrentWorkers() > 0; i++ {
+		probed := make(chan struct{})
+		p.wg.Add(1)
+		p.tasks <- task{ctx: context.Background(), f: func() {
+			p.clock.Store(time.Now().Add(2 * time.Minute).UnixMilli())
+			close(probed)
+		}}
+		select {
+		case <-probed:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("探针 %d 未被消费（worker=%d）", i+1, p.CurrentWorkers())
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("worker 未老化退出: %d", p.CurrentWorkers())
 }
 
 func TestPool_CloseDrains(t *testing.T) {
 	p := NewPool("close", PoolOption{TaskChanBuffer: 64})
 	var n atomic.Int32
+	// 任务改信号占位：等首个任务被 worker 领走在途再 Close，其余仍在队列——
+	// 「Close 必须既等在途又排空队列」由时序保证，不再靠 sleep 赌调度
+	started := make(chan struct{}, 50)
+	release := make(chan struct{})
 	for range 50 {
 		p.Go(func() {
-			time.Sleep(2 * time.Millisecond)
+			started <- struct{}{}
+			<-release
 			n.Add(1)
 		})
 	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("首个任务未被 worker 领取")
+	}
+	close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := p.Close(ctx); err != nil {
@@ -216,21 +237,20 @@ func TestPool_CloseTimeout(t *testing.T) {
 
 // TestDefaultPool 包级默认池基本功能与 panic 处理器注入。
 func TestDefaultPool(t *testing.T) {
-	var called atomic.Bool
+	called := make(chan struct{}, 1) // buffered：handler 发送不阻塞、不泄漏
 	old := *defaultPool.panicHandler.Load()
 	t.Cleanup(func() { defaultPool.SetPanicHandler(old) })
-	SetPanicHandler(func(context.Context, any, []byte) { called.Store(true) })
+	SetPanicHandler(func(context.Context, any, []byte) { called <- struct{}{} })
 
 	done := make(chan struct{})
 	Go(func() { close(done) })
 	<-done
 
 	CtxGo(context.Background(), func() { panic("default-pool") })
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !called.Load() {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !called.Load() {
+	// handler 触发转 channel 信号（事件驱动），超时只在失败路径
+	select {
+	case <-called:
+	case <-time.After(2 * time.Second):
 		t.Fatal("默认池 panic 处理器未被调用")
 	}
 	if CurrentWorkers() < 0 {
@@ -242,17 +262,27 @@ func TestDefaultPool(t *testing.T) {
 // 竞态窗口以 closed 标记兜底：旁路执行，不丢不炸）。
 func TestPool_ConcurrentSubmitAndClose(t *testing.T) {
 	p := NewPool("concurrent", PoolOption{TaskChanBuffer: 16})
+	// 提交方就位转信号（buffered 8：发送方不阻塞），8 个都就位后再 Close——
+	// 竞态窗口保留（提交方仍在灌任务），不再靠 sleep 赌 goroutine 已调度
+	entered := make(chan struct{}, 8)
 	for range 8 {
 		go func() {
+			entered <- struct{}{}
 			for range 50 {
 				p.Go(func() { runtime.Gosched() })
 			}
 		}()
 	}
-	time.Sleep(20 * time.Millisecond)
+	for range 8 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("提交方未就位")
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = p.Close(ctx) // 允许超时（并发提交方可能仍在灌任务），只验证不 panic
+	p.Close(ctx) // 允许超时（并发提交方可能仍在灌任务），只验证不 panic
 }
 
 func BenchmarkGopool_Go(b *testing.B) {

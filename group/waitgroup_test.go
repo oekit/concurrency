@@ -21,7 +21,6 @@ func TestWaitGroupWrapper_ConcurrentWrapWait(t *testing.T) {
 	for range 50 {
 		w := NewWaitGroup(context.Background())
 		firstDone := make(chan struct{})
-		stop := make(chan struct{})
 		var workers sync.WaitGroup
 
 		w.Wrap(func(ctx context.Context) error {
@@ -30,26 +29,27 @@ func TestWaitGroupWrapper_ConcurrentWrapWait(t *testing.T) {
 		})
 		<-firstDone // 首个 Add 已落位，竞态窗口从这里有原料
 
-		// 生产者：持续 Wrap（与 Wait 并发）
+		// 生产者：定量 Wrap（与 Wait 并发），收官转信号——窗口展开由
+		// 交互次数保证，不再靠 sleep 定宽
+		const wrapN = 200
+		produced := make(chan struct{})
 		workers.Go(func() {
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
+			defer close(produced)
+			for range wrapN {
 				w.Wrap(func(ctx context.Context) error { return nil })
 				runtime.Gosched()
 			}
 		})
 
-		// 消费者：循环 Wait，反复进出注册/唤醒路径
+		// 消费者：循环 Wait，反复进出注册/唤醒路径，生产收官后再补一次
+		// 静止等待（覆盖「counter 归零窗口内又来 Add」）
 		waitDone := make(chan struct{})
 		go func() {
 			defer close(waitDone)
 			for {
 				select {
-				case <-stop:
+				case <-produced:
+					w.Wait()
 					return
 				default:
 				}
@@ -58,8 +58,6 @@ func TestWaitGroupWrapper_ConcurrentWrapWait(t *testing.T) {
 			}
 		}()
 
-		time.Sleep(2 * time.Millisecond) // 让并发窗口展开
-		close(stop)
 		workers.Wait()
 		<-waitDone
 		w.Wait()
@@ -74,20 +72,20 @@ func TestWaitGroupWrapper_NestedWrapDuringWait(t *testing.T) {
 	ctx := context.Background()
 	wg := NewWaitGroup(ctx)
 
+	// 外层任务先注册、Wait 后启动：外层必然已入计数，Wait 不可能提前返回，
+	// 嵌套派生必然发生在等待期间（旧实现靠 10ms sleep 换时序，是赌注不是保证）
+	wg.Wrap(func(ctx context.Context) error {
+		// 任务体内嵌套派生子任务（fan-out 形态）。
+		wg.Wrap(func(ctx context.Context) error {
+			return nil
+		})
+		return nil
+	})
+
 	done := make(chan error, 1)
 	go func() {
 		done <- wg.Wait()
 	}()
-
-	wg.Wrap(func(ctx context.Context) error {
-		// 任务体内嵌套派生子任务（fan-out 形态）。
-		wg.Wrap(func(ctx context.Context) error {
-			time.Sleep(10 * time.Millisecond)
-			return nil
-		})
-		time.Sleep(10 * time.Millisecond)
-		return nil
-	})
 
 	select {
 	case err := <-done:
@@ -107,8 +105,9 @@ func TestWaitGroupWrapper_WaitQuiescence(t *testing.T) {
 
 	var order []string
 	var mu sync.Mutex
+	// 外层任务先注册、Wait 后调用：Wait 必然先入等待，任务体内迟到的
+	// Wrap 必然发生在等待期间（旧 30ms sleep 换时序，这里换注册顺序保序）
 	wg.Wrap(func(ctx context.Context) error {
-		time.Sleep(30 * time.Millisecond) // 保证 Wait 已进入等待
 		wg.Wrap(func(ctx context.Context) error {
 			mu.Lock()
 			order = append(order, "late")

@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,17 +12,18 @@ import (
 	"github.com/oekit/concurrency/async"
 )
 
-// waitFor 等条件成立（有界等待，超时即失败）。
+// waitFor 等内部状态条件成立（Running/Draining 无对外事件源，只能观察状态）。
+// 不再按固定间隔 sleep 轮询：Gosched 让出式自旋观察，条件成立即刻返回，
+// 超时（即失败路径）由 deadline 兜底。
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("3s 内未等到：%s", what)
 		}
-		time.Sleep(time.Millisecond)
+		runtime.Gosched()
 	}
-	t.Fatalf("3s 内未等到：%s", what)
 }
 
 // waitStarts 等指定目标各自真的进入过 start（按事件等，不看 Running 探针）。
@@ -87,7 +89,11 @@ func TestGroup_ReconcileStartsOnlyNewTargets(t *testing.T) {
 	if got := g.Len(); got != 2 {
 		t.Fatalf("Len = %d，期望 2", got)
 	}
-	waitFor(t, "两条循环都在跑", func() bool { return g.Running() == 2 })
+	// 两条 start 事件都已送达 ⇒ 两条循环都已进入 start 体内且阻塞在 ctx 上，
+	// Running=2 由事件时序保证（不再轮询观察）
+	if got := g.Running(); got != 2 {
+		t.Fatalf("Running = %d，期望 2（start 事件已送达 ⇒ 都在跑）", got)
+	}
 
 	// 同一集合再对齐一次：不得有任何新启动
 	g.Reconcile([]string{"a", "b"})
@@ -146,8 +152,14 @@ func TestGroup_StopsRemovedTargets(t *testing.T) {
 // TestGroup_RestartsOnUnexpectedExit 意外死亡（返回错误）按退避重启，集合不变。
 func TestGroup_RestartsOnUnexpectedExit(t *testing.T) {
 	var attempts atomic.Int64
+	// 等「第 2 轮 start 已进入」：计数闭包 + channel 信号（事件驱动，
+	// 超时只在失败路径），不再轮询 attempts
+	restarted := make(chan struct{})
 	start := func(ctx context.Context, target string) error {
-		if attempts.Add(1) == 1 {
+		if attempts.Add(1) == 2 {
+			close(restarted) // 第 2 轮已进入 start = 重启已发生
+		}
+		if attempts.Load() == 1 {
 			return errors.New("连接被对端断开")
 		}
 		<-ctx.Done()
@@ -159,11 +171,18 @@ func TestGroup_RestartsOnUnexpectedExit(t *testing.T) {
 	g := NewGroup(ctx, identity, start, WithGroupRestartBackoff(time.Millisecond, time.Millisecond))
 
 	g.Reconcile([]string{"a"})
-	waitFor(t, "失败后重启到第 2 轮", func() bool { return attempts.Load() >= 2 })
+	select {
+	case <-restarted:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("3s 内未等到：失败后重启到第 2 轮（attempts=%d）", attempts.Load())
+	}
 	if got := g.Len(); got != 1 {
 		t.Fatalf("Len = %d，期望 1（重启不改变集合）", got)
 	}
-	waitFor(t, "重启后循环仍在跑", func() bool { return g.Running() == 1 })
+	// 第 2 轮 start 体内 ⇒ 监督未结束 ⇒ Running=1 由事件时序保证（不再轮询观察）
+	if got := g.Running(); got != 1 {
+		t.Fatalf("Running = %d，期望 1（重启后循环仍在跑）", got)
+	}
 
 	g.Stop()
 	g.Wait()
@@ -184,7 +203,10 @@ func TestGroup_NoRestartOnGracefulReturn(t *testing.T) {
 	g.Reconcile([]string{"a"})
 	waitFor(t, "循环退出", func() bool { return g.Running() == 0 })
 
-	// 静默窗：优雅结束不得被当成失败重启
+	// 静默窗：优雅结束不得被当成失败重启。
+	// 真·时间依赖：负断言（证明「没有发生重启」）只能靠时间窗——重启退避为
+	// 1ms，若被误重启 start 必然再次自增 attempts；窗口内无事件即缺席，
+	// 事件通道只能证明「发生」，无法证明「未发生」。
 	time.Sleep(150 * time.Millisecond)
 	if got := attempts.Load(); got != 1 {
 		t.Fatalf("start 调用 %d 次，期望 1 次（返回 nil 不该重启）", got)
@@ -386,7 +408,15 @@ func TestGroup_IDOfMayReadGroupState(t *testing.T) {
 // *PanicError 后上抛，上抛点不持锁——组不因一次坏回调永久死锁（#189）。
 func TestGroup_IDOfPanicKeepsGroupUsable(t *testing.T) {
 	var reported atomic.Int64
-	async.SetPanicHandler(func(context.Context, any, []byte) { reported.Add(1) })
+	// panic 上报转 channel 信号（buffered 1：handler 侧不阻塞不泄漏）
+	reportedCh := make(chan struct{}, 1)
+	async.SetPanicHandler(func(context.Context, any, []byte) {
+		reported.Add(1)
+		select {
+		case reportedCh <- struct{}{}:
+		default:
+		}
+	})
 	t.Cleanup(func() { async.SetPanicHandler(nil) }) // nil = 恢复默认 handler（#165）
 
 	start := func(ctx context.Context, _ string) error {
@@ -426,7 +456,11 @@ func TestGroup_IDOfPanicKeepsGroupUsable(t *testing.T) {
 	if !errors.As(perr, &pe) {
 		t.Fatalf("上抛 panic 应包装 *async.PanicError，got %T", r)
 	}
-	waitFor(t, "panic 已上报 PanicHandler", func() bool { return reported.Load() == 1 })
+	select {
+	case <-reportedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("3s 内未等到：panic 已上报 PanicHandler（reported=%d）", reported.Load())
+	}
 
 	// 组仍可用：Len 不阻塞、后续 Reconcile 正常工作
 	lenDone := make(chan int, 1)
@@ -475,8 +509,14 @@ func TestGroup_PanicInStartRestartedAndLabeled(t *testing.T) {
 	})
 	t.Cleanup(func() { async.SetPanicHandler(func(context.Context, any, []byte) {}) })
 
+	// 等「第 2 轮 start 已进入」：计数闭包 + channel 信号（事件驱动）——
+	// 上报发生在重启判定之前，信号送达时 panic 必然已上报
+	restarted := make(chan struct{})
 	start := func(ctx context.Context, _ string) error {
-		if attempts.Add(1) == 1 {
+		if attempts.Add(1) == 2 {
+			close(restarted)
+		}
+		if attempts.Load() == 1 {
 			panic("连接对象为空")
 		}
 		<-ctx.Done()
@@ -491,7 +531,11 @@ func TestGroup_PanicInStartRestartedAndLabeled(t *testing.T) {
 	)
 
 	g.Reconcile([]string{"7"})
-	waitFor(t, "panic 后重启到第 2 轮", func() bool { return attempts.Load() >= 2 })
+	select {
+	case <-restarted:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("3s 内未等到：panic 后重启到第 2 轮（attempts=%d）", attempts.Load())
+	}
 
 	if panics.Load() == 0 {
 		t.Fatal("循环体 panic 没有上报全局 PanicHandler")
@@ -515,6 +559,8 @@ func TestGroup_GiveUpStopsRestarting(t *testing.T) {
 		attempts atomic.Int64
 		gaveUp   atomic.Int64
 	)
+	// 放弃重启转 channel 信号（buffered 1：钩子侧不阻塞不泄漏）
+	gaveUpCh := make(chan struct{}, 1)
 
 	start := func(context.Context, string) error {
 		attempts.Add(1)
@@ -534,11 +580,19 @@ func TestGroup_GiveUpStopsRestarting(t *testing.T) {
 				t.Error("放弃回调 cause 不应为 nil")
 			}
 			gaveUp.Add(1)
+			select {
+			case gaveUpCh <- struct{}{}:
+			default:
+			}
 		}),
 	)
 
 	g.Reconcile([]string{"a"})
-	waitFor(t, "放弃重启", func() bool { return gaveUp.Load() == 1 })
+	select {
+	case <-gaveUpCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("3s 内未等到：放弃重启（attempts=%d）", attempts.Load())
+	}
 	waitFor(t, "循环已不在跑", func() bool { return g.Running() == 0 })
 
 	if got := attempts.Load(); got != 3 {
@@ -684,7 +738,11 @@ func TestGroup_TargetsReflectCurrentSet(t *testing.T) {
 	}
 
 	g.Reconcile([]string{"b"})
-	waitFor(t, "目标集收缩", func() bool { return g.Len() == 1 })
+	// Len 在 Reconcile 的锁内 diff 中同步更新 ⇒ Reconcile 返回即终态，
+	// 直接断言（不再轮询观察）
+	if got := g.Len(); got != 1 {
+		t.Fatalf("Len = %d，期望 1（目标集收缩）", got)
+	}
 
 	g.Stop()
 	g.Wait()

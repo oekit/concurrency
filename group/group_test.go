@@ -37,10 +37,15 @@ func TestGroup_FirstErrorReturned(t *testing.T) {
 		return expectedErr
 	}, func(error) {})
 
+	// 慢 actor 用信号 channel 占位：interrupt 契约是「被调用后 execute 返回」，
+	// Run 的排空等待即刻可达（旧 10s sleep 让 Run 真等满 10 秒）
+	release := make(chan struct{})
 	g.Add(func() error {
-		time.Sleep(10 * time.Second)
+		<-release
 		return nil
-	}, func(error) {})
+	}, func(error) {
+		close(release) // interrupt 通知慢 actor 退出
+	})
 
 	err := g.Run()
 	if !errors.Is(err, expectedErr) {
@@ -56,14 +61,16 @@ func TestGroup_InterruptCalled(t *testing.T) {
 		return errors.New("done")
 	}, func(error) {})
 
+	release := make(chan struct{})
 	g.Add(func() error {
-		time.Sleep(10 * time.Second)
+		<-release
 		return nil
 	}, func(err error) {
 		atomic.AddInt32(&interrupted, 1)
+		close(release) // interrupt 契约：通知 execute 退出，排空等待即刻可达
 	})
 
-	_ = g.Run()
+	g.Run() // 首个 error 本测试不关心，只锁 interrupt 回调次数
 	if atomic.LoadInt32(&interrupted) != 1 {
 		t.Errorf("expected interrupt called once, got %d", interrupted)
 	}
@@ -151,9 +158,11 @@ func TestWaitGroupWrapper_FirstError(t *testing.T) {
 	wg.Wrap(func(ctx context.Context) error {
 		return expectedErr
 	})
+	// 长任务写成 ctx 感知形态：首个 error 级联取消 ctx 后立即退出，
+	// Wait 等静止即刻可达（旧 10s sleep 不可取消，让 Wait 真等满 10 秒）
 	wg.Wrap(func(ctx context.Context) error {
-		time.Sleep(10 * time.Second)
-		return nil
+		<-ctx.Done()
+		return ctx.Err()
 	})
 
 	err := wg.Wait()
@@ -183,8 +192,10 @@ func TestWaitGroupWrapper_ContextCancel(t *testing.T) {
 func TestWaitGroupWrapper_Timeout(t *testing.T) {
 	wg := NewWaitGroup(context.Background(), WithTimeout(50*time.Millisecond))
 
+	// 任务写成 ctx 感知形态：50ms 超时触发级联取消 ⇒ 任务即刻退出、
+	// Wait 立即静止且无错误（旧 1s sleep 不感知 ctx，超时语义根本没被测到）
 	wg.Wrap(func(ctx context.Context) error {
-		time.Sleep(1 * time.Second)
+		<-ctx.Done()
 		return nil
 	})
 
