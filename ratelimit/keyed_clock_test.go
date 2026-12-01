@@ -2,9 +2,10 @@ package ratelimit
 
 import (
 	"context"
-
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // concurrency#361：KeyedLimiterOf 时钟注入——lastSeen 刷新、空闲过期判定
@@ -16,7 +17,7 @@ import (
 // 空闲回收：Clock 推进越过 IdleTTL 后，新 key 的 Get 触发空闲回收腾位——
 // 回收观测面（EvictCallback / Evictions）同走注入时钟，整条路径零 sleep。
 func TestKeyedLimiterClock_SweepOnPressure(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	var evictedKeys []string
 	kl := NewKeyedLimiterOf[string](func() Limiter { return NewSlidingWindow(time.Minute, 10) },
 		WithIdleTTL[string](time.Minute),
@@ -60,7 +61,7 @@ func TestKeyedLimiterClock_SweepOnPressure(t *testing.T) {
 // 判定走注入时钟（Clock 推进即过期），清扫节奏仍走真实 ticker（cleanupInterval
 // 只定节奏）⇒ 轮询等一轮真实 tick，过期判定本身是假时钟确定的。
 func TestKeyedLimiterClock_BackgroundCleanup(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	kl := NewKeyedLimiterOf[string](func() Limiter { return NewSlidingWindow(time.Minute, 10) },
 		// ttl=2ms ⇒ 清扫节奏 ttl/2=1ms（真实 ticker 够快，测试不等长间隔）
 		WithIdleTTL[string](2*time.Millisecond),

@@ -2,10 +2,11 @@ package ratelimit
 
 import (
 	"context"
-
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // concurrency#363：「键控 map + TTL 回收 + 容量护栏 + Close(done)」骨架收编进
@@ -23,7 +24,7 @@ import (
 // 后的等价回归：护栏回收路径的 key/idle 载荷、Evictions/OverCapHits 计数、
 // 后台清扫、Close 幂等与收编前逐项一致。
 func TestKeyedLimiter_RegistrySkeletonEquivalence(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	var mu sync.Mutex
 	var evictedKeys []string
 	var lastIdle time.Duration
@@ -90,7 +91,7 @@ func TestKeyedLimiter_RegistrySkeletonEquivalence(t *testing.T) {
 // 锁定条目两条回收路径都免驱逐（提前驱逐等于提前解锁）、锁到期且样本老化后
 // 正常回收、Close 幂等——判定差异全部由 expired 回调（reclaimable）承载。
 func TestLockout_RegistrySkeletonEquivalence(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
 		c.MaxEntries = 3
 		c.LockDuration = 15 * time.Minute // 拉长锁定，覆盖后文观测窗口

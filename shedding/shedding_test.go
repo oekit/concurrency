@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/window"
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // 测试窗口参数：500ms 切 5 桶（单桶 100ms，windowScale = 10/1000 = 0.01）。
@@ -20,31 +21,6 @@ const (
 	testBuckets        = 5
 	testBucketInterval = testWindow / testBuckets // 100ms
 )
-
-// fakeClock 可手动推进的假时钟（原子计数，供并发测试安全读写）。
-// 从真实量级的时刻起步：overloadTime 以 UnixNano 的 0 值为"从未过载"哨兵，
-// 停在 epoch 0 会让冷却期判定失效（与 breaker 侧 lastPass 同款约束）。
-type fakeClock struct {
-	nanos atomic.Int64
-}
-
-func newFakeClock() *fakeClock {
-	c := &fakeClock{}
-	c.Set(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	return c
-}
-
-func (c *fakeClock) Now() time.Time {
-	return time.Unix(0, c.nanos.Load())
-}
-
-func (c *fakeClock) Advance(d time.Duration) {
-	c.nanos.Add(int64(d))
-}
-
-func (c *fakeClock) Set(t time.Time) {
-	c.nanos.Store(t.UnixNano())
-}
 
 // cpuStub 可控的 CPU 使用率源 stub：val 运行期原子可变；err 构造后不可变
 // （非 nil 时 get 恒返回该错误）。
@@ -71,7 +47,7 @@ func useCPUStub(t *testing.T, s *cpuStub) {
 }
 
 // newTestShedder 构造注入假时钟与 CPU stub 的小窗口降载器（白盒断言用）。
-func newTestShedder(t *testing.T, clock *fakeClock, stub *cpuStub, opts ...ShedderOption) *adaptiveShedder {
+func newTestShedder(t *testing.T, clock *clocktest.FakeClock, stub *cpuStub, opts ...ShedderOption) *adaptiveShedder {
 	t.Helper()
 	useCPUStub(t, stub)
 	all := append([]ShedderOption{
@@ -85,7 +61,7 @@ func newTestShedder(t *testing.T, clock *fakeClock, stub *cpuStub, opts ...Shedd
 // 再放行 perBucket 个请求、每个 RT 为 rt（1µs 步进 → ceil 后 1ms）。
 // 完成后：maxPass=perBucket、minRt=1（毫秒）、maxFlight=perBucket×1×0.01。
 // rt 步进取 1µs 保证单轮全部请求落在同一桶内（perBucket×1µs ≪ 100ms 桶宽）。
-func primeThroughput(t *testing.T, as *adaptiveShedder, clock *fakeClock, perBucket []int, rt time.Duration) {
+func primeThroughput(t *testing.T, as *adaptiveShedder, clock *clocktest.FakeClock, perBucket []int, rt time.Duration) {
 	t.Helper()
 	ctx := context.Background()
 	for round, n := range perBucket {
@@ -106,7 +82,7 @@ func primeThroughput(t *testing.T, as *adaptiveShedder, clock *fakeClock, perBuc
 // 悬挂 150 个在途 → 完成 1 个 → flying=150、avgFlying=15（> 5）→ 下一请求被丢弃。
 // 悬挂 150（avgFlying=15）而非 100（=10）是刻意的：冷却期用例在 CPU 回落到 500
 // 时过载因子夹到 1、容量上限回升到 maxFlight=10，须 avgFlying>10 才能继续丢弃。
-func overloadShedder(t *testing.T, clock *fakeClock, stub *cpuStub, opts ...ShedderOption) *adaptiveShedder {
+func overloadShedder(t *testing.T, clock *clocktest.FakeClock, stub *cpuStub, opts ...ShedderOption) *adaptiveShedder {
 	t.Helper()
 	as := newTestShedder(t, clock, stub, opts...)
 	stub.set(100)
@@ -151,7 +127,7 @@ func sumWindow(rw *window.RollingWindow[int64, *window.Bucket[int64]]) (sum, cou
 // TestShedder_LowCPUAlwaysAllows CPU 低于阈值时无论并发多高全放行
 // （丢弃要求 (过载 || 冷却) && 超限 同时成立，低 CPU 直接短路）。
 func TestShedder_LowCPUAlwaysAllows(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub)
 	stub.set(500)
@@ -177,7 +153,7 @@ func TestShedder_LowCPUAlwaysAllows(t *testing.T) {
 // TestShedder_OverloadDropsExcess CPU 过载且在途并发超 maxFlight×过载因子 时
 // 确定性丢弃；丢弃不消耗在途计数、错误为裸哨兵。
 func TestShedder_OverloadDropsExcess(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := overloadShedder(t, clock, stub)
 
@@ -208,7 +184,7 @@ func TestShedder_OverloadDropsExcess(t *testing.T) {
 // TestShedder_LowTrafficAtOverloadPasses CPU 过载但并发低于容量上限时放行：
 // 过载因子下限 0.1 保证至少 10% 容量永远可用（此处 avgFlying=0 双保险不成立）。
 func TestShedder_LowTrafficAtOverloadPasses(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub)
 	stub.set(100)
@@ -230,7 +206,7 @@ func TestShedder_LowTrafficAtOverloadPasses(t *testing.T) {
 // 冷却期满恢复放行。冷却起点为最后一次 CPU 过载时刻（CPU 正常期间的丢弃
 // 不刷新它）。
 func TestShedder_CoolOff(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := overloadShedder(t, clock, stub)
 
@@ -259,7 +235,7 @@ func TestShedder_CoolOff(t *testing.T) {
 // TestShedder_EMAFlyingLags avgFlying 只在完成（delta<0）时更新；并发骤降后
 // 均值滞后偏高（少放行方向），且始终被夹在 (0, 初始并发) 内。
 func TestShedder_EMAFlyingLags(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub)
 	stub.set(100)
@@ -302,7 +278,7 @@ func TestShedder_EMAFlyingLags(t *testing.T) {
 // TestShedder_PromiseMarking Pass 回填 RT（毫秒，向上取整）与通过数；
 // Fail 只递减在途、不产生统计。
 func TestShedder_PromiseMarking(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub)
 	stub.set(100)
@@ -338,7 +314,7 @@ func TestShedder_PromiseMarking(t *testing.T) {
 
 // TestShedder_CtxCancelled ctx 已取消时 Allow 返回 ctx.Err()，不消耗统计。
 func TestShedder_CtxCancelled(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub)
 	stub.set(950) // 过载也不影响：ctx 检查在最前
@@ -403,7 +379,7 @@ func TestShedderOption_Validation(t *testing.T) {
 	}
 
 	// 合法边界：window 恰等于 buckets（单桶 1ns）
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub, WithShedderWindow(5, 5), WithShedderCPUThreshold(1))
 	if p, err := as.Allow(context.Background()); err != nil {
@@ -415,7 +391,7 @@ func TestShedderOption_Validation(t *testing.T) {
 
 // TestShedder_OverloadFactorClamp 过载因子公式与 [0.1, 1] 夹取。
 func TestShedder_OverloadFactorClamp(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub) // 缺省阈值 900
 
@@ -449,7 +425,7 @@ func TestShedder_CPUErrorFailOpen(t *testing.T) {
 		t.Fatalf("currentCPUUsage = (%d, %v), want (0, boom)", v, err)
 	}
 
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	as := newTestShedder(t, clock, stub)
 	primeThroughput(t, as, clock, []int{1000, 1000, 1000}, time.Microsecond)
 
@@ -482,7 +458,7 @@ func TestEmaCPUUsage(t *testing.T) {
 // TestShedder_DropHandler 丢弃事件触发注册的回调，携带上游同格式诊断消息；
 // 缺省（不注册）不触发即可用。
 func TestShedder_DropHandler(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 
 	var mu sync.Mutex
@@ -542,7 +518,7 @@ func TestSetCPUUsageFunc_ResetToDefault(t *testing.T) {
 // context.Background()——elastic 库不得把崩溃带给宿主。修复前 adaptiveShedder
 // 与 nopShedder 的 Allow 直接解引用 ctx（ctx.Err()）nil panic。
 func TestShedder_NilCtxTreatedAsBackground(t *testing.T) {
-	clock := newFakeClock()
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	stub := &cpuStub{}
 	as := newTestShedder(t, clock, stub)
 	stub.set(500) // 低 CPU：恒放行档，专注验证 nil ctx 不 panic

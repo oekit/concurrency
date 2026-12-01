@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // 状态机测试：假时钟确定性驱动 closed/open/half-open 迁移、代绑定、探测时限、
@@ -14,10 +16,10 @@ import (
 // 仅用于"预期被拒"的统计裕量场景，与既有 openBreaker 口径一致）。
 
 // stateTestStart 假时钟起点：取非零真实量级时刻（lastPass/计时依赖 UnixNano > 0 语义）。
-var stateTestStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+var stateTestStart = clocktest.TestEpoch()
 
 // newProbeTestBreaker 构造 10 桶 × 10ms 小窗口 + 假时钟 + 指定探测时限的熔断器。
-func newProbeTestBreaker(clock *fakeClock, probe time.Duration, opts ...BreakerOption) *circuitBreaker {
+func newProbeTestBreaker(clock *clocktest.FakeClock, probe time.Duration, opts ...BreakerOption) *circuitBreaker {
 	all := append([]BreakerOption{
 		WithBreakerWindow(10, 10*time.Millisecond),
 		WithBreakerClock(clock.Now),
@@ -41,8 +43,7 @@ func fillFailures(t *testing.T, cb *circuitBreaker) {
 
 // TestState_ClosedToOpenThreshold 低错误率保持 closed；持续失败切入 open 并记录 openSince。
 func TestState_ClosedToOpenThreshold(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -68,8 +69,7 @@ func TestState_ClosedToOpenThreshold(t *testing.T) {
 // TestState_ProbeGrantedAtProbeTimeout 探测截止前不探测；截止后首个放行即半开探测
 // （绕过概率公式必达，携带新代）。
 func TestState_ProbeGrantedAtProbeTimeout(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -110,8 +110,7 @@ func TestState_ProbeGrantedAtProbeTimeout(t *testing.T) {
 // TestState_ProbeSuccessClosesAndClearsWindow 探测成功关闸：half-open → closed，
 // 清空窗口（旧失败样本不得触发立即重开），探测成功样本作为新窗口首个样本。
 func TestState_ProbeSuccessClosesAndClearsWindow(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -153,8 +152,7 @@ func TestState_ProbeSuccessClosesAndClearsWindow(t *testing.T) {
 // TestState_ProbeFailureReopensAndResetsTimer 探测失败重开并重置计时：
 // 新冷却从本次失败起算，期满后才放行下一个探测（携带更新的代）。
 func TestState_ProbeFailureReopensAndResetsTimer(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -200,8 +198,7 @@ func TestState_ProbeFailureReopensAndResetsTimer(t *testing.T) {
 // TestState_OpenPeriodFailureDoesNotExtendCooldown 开放期失败只记样本、不延长冷却：
 // openSince 不因普通失败回报后移，冷却期满照常放行探测。
 func TestState_OpenPeriodFailureDoesNotExtendCooldown(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -237,8 +234,7 @@ func TestState_OpenPeriodFailureDoesNotExtendCooldown(t *testing.T) {
 // TestState_StaleProbeDoesNotStallBreaker 挂死探测不阻塞新探测：超时回收后放行新探测，
 // 旧探测迟到回报按陈旧代整体作废（不计窗口、不迁移），新探测成功照常关闸。
 func TestState_StaleProbeDoesNotStallBreaker(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -281,8 +277,7 @@ func TestState_StaleProbeDoesNotStallBreaker(t *testing.T) {
 // TestState_StaleProbeGenIgnored 陈旧探测回报不重置冷却：探测失败重开后，
 // 旧代迟到的失败回报不得把 openSince 后移（冷却不被陈旧探测延长）。
 func TestState_StaleProbeGenIgnored(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -326,8 +321,7 @@ func TestState_StaleProbeGenIgnored(t *testing.T) {
 // TestState_AbandonGen 显式放弃探测：立即腾出探测位，冷却已满时下一放行即刻补探测；
 // 放弃非探测代为 no-op；放弃不触碰 openSince；被放弃探测的迟到回报按陈旧代作废。
 func TestState_AbandonGen(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -381,8 +375,7 @@ func TestState_AbandonGen(t *testing.T) {
 // open 态窗口滚空（dropRatio ≤ 0）后请求一律拒绝——熔断期流量收敛到探测级，
 // 旧版「公式愈合全量放行」会形成状态 open 而流量照旧的失配；关闸只由探测成功驱动。
 func TestState_FormulaHealDoesNotAutoClose(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Second) // 探测时限 1s，短于整窗滚出后的等待
 	ctx := context.Background()
 
@@ -420,8 +413,7 @@ func TestState_DoFamilyGenTransparent(t *testing.T) {
 	boom := errors.New("boom")
 
 	// 成功路径：Do 即探测，nil → 关闸
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 	fillFailures(t, b)
@@ -434,8 +426,7 @@ func TestState_DoFamilyGenTransparent(t *testing.T) {
 	}
 
 	// 失败路径：探测 Do 拿到业务错误原样返回，状态重开重置计时
-	clock2 := &fakeClock{}
-	clock2.Set(stateTestStart)
+	clock2 := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b2 := newProbeTestBreaker(clock2, time.Minute)
 	fillFailures(t, b2)
 	clock2.Advance(time.Minute)
@@ -453,8 +444,7 @@ func TestState_DoFamilyGenTransparent(t *testing.T) {
 // TestState_GenAPIAndCtxGate Gen API 语义：SuccessGen/FailureGen 按代记样本；
 // 已取消 ctx 的失败回报不消耗统计；GetBreaker 单例可断言到 GenBreaker。
 func TestState_GenAPIAndCtxGate(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 
@@ -526,8 +516,7 @@ func TestWithCooldown_Validation(t *testing.T) {
 // WithCooldown(10ms) < probeTimeout(1m) 时，探测按冷却期放行（10ms 即达，而非 1m）；
 // 探测失败重开后冷却重新起算，probeTimeout 不再充当冷却。
 func TestState_CooldownOverridesProbeTimeout(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute, WithCooldown(10*time.Millisecond))
 	ctx := context.Background()
 
@@ -568,8 +557,7 @@ func TestState_CooldownOverridesProbeTimeout(t *testing.T) {
 // TestState_ProbeTimeoutStillBoundsHungProbe 探测失联时限仍由 probeTimeout 把守（#19）：
 // 冷却早已期满但探测位被挂死探测占住时不得补发新探测；probeTimeout 到期回收后放行替换探测。
 func TestState_ProbeTimeoutStillBoundsHungProbe(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute, WithCooldown(10*time.Millisecond))
 	ctx := context.Background()
 
@@ -604,8 +592,7 @@ func TestState_ProbeTimeoutStillBoundsHungProbe(t *testing.T) {
 // 业务冷却 2m 不被 probeTimeout=1m 缩短——1m 时不探测、2m 才探测；探测失败重开后
 // 冷却自重开起重新走满 2m。
 func TestState_CooldownLongerThanProbeTimeout(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute, WithCooldown(2*time.Minute))
 	ctx := context.Background()
 
@@ -664,8 +651,7 @@ func TestWithConsecutiveFailures_Validation(t *testing.T) {
 // 窗口 total=3 < protection=5，速率型不可能先触发，证明触发来自计数型；
 // 进入 open 时计数归零、openSince 自触发失败起算。
 func TestState_ConsecutiveFailuresTrip(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute, WithConsecutiveFailures(3))
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -705,8 +691,7 @@ func TestState_ConsecutiveFailuresTrip(t *testing.T) {
 // TestState_ConsecutiveFailuresResetOnSuccess 连续失败计数清零：成功回报（SuccessGen/
 // 可接受的 Do）清零计数，重新累计后才可能触发。
 func TestState_ConsecutiveFailuresResetOnSuccess(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute, WithConsecutiveFailures(3))
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -739,8 +724,7 @@ func TestState_ConsecutiveFailuresResetOnSuccess(t *testing.T) {
 // 不设 WithConsecutiveFailures 时连续失败 3 次不触发（窗口 total=3 < protection=5，
 // 速率型同样沉默——行为与 v0.9.0 一致）。
 func TestState_ConsecutiveFailuresDisabledByDefault(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -758,8 +742,7 @@ func TestState_ConsecutiveFailuresDisabledByDefault(t *testing.T) {
 // TestState_ConsecutiveTripProbeCycle 计数型触发的完整生命周期：触发 open → 冷却期满
 // 半开探测成功关闸（计数归零）→ 关闸后计数从零起算，需重新累计满阈值才再次触发。
 func TestState_ConsecutiveTripProbeCycle(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute, WithConsecutiveFailures(3))
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -799,8 +782,7 @@ func TestState_ConsecutiveTripProbeCycle(t *testing.T) {
 // 多 goroutine 同时 AllowGen/Pass/Fail/AbandonGen + 时钟推进驱动探测调度与回收，
 // 全程无数据竞争、无 panic（状态迁移自洽性由代校验保证）。
 func TestState_ConcurrentAllowReport(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, 10*time.Millisecond)
 	ctx := context.Background()
 
@@ -853,8 +835,7 @@ func TestState_ConcurrentAllowReport(t *testing.T) {
 // 触发后，放行决策必须跟随状态——第 4 次起全部拒绝（旧版 dropRatio<=0 短路放行，
 // 实测第 12 次才开始拒绝，计数型触发形同虚设）。
 func TestState_ConsecutiveTripStopsTraffic(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(3), WithCooldown(5*time.Minute))
 	ctx := context.Background()
@@ -886,8 +867,7 @@ func TestState_ConsecutiveTripStopsTraffic(t *testing.T) {
 // TestBreaker_StateObservability State() 可观测出口（#25 附带建议）：
 // closed → 触发 open → 半开探测 → 探测成功关闸 的全生命周期可观测。
 func TestBreaker_StateObservability(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute, WithConsecutiveFailures(2))
 	ctx := context.Background()
 
@@ -932,8 +912,7 @@ func TestBreaker_StateObservability(t *testing.T) {
 // probeGen 的 promise，force-pass 失败会吞掉探测位重开、真探测的成功随之降级为
 // 普通样本，关闸延迟一个完整冷却（反向则由 force-pass 的成功替真探测关闸）。
 func TestState_HalfOpenForcePassDoesNotAliasProbe(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1), WithForcePass(2*time.Second))
 	ctx := context.Background()
@@ -978,8 +957,7 @@ func TestState_HalfOpenForcePassDoesNotAliasProbe(t *testing.T) {
 // 抑制），其回报是普通样本：失败只进窗口统计、不重置冷却/不清探测位；冷却期满
 // 照常放行探测（#162：force-pass 的 Promise 不带探测标记，report 按标记判定）。
 func TestState_OpenForcePassReportIsNormalSample(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1), WithForcePass(2*time.Second))
 	ctx := context.Background()
@@ -1027,8 +1005,7 @@ func TestState_OpenForcePassReportIsNormalSample(t *testing.T) {
 // 的 report 侧）：closed 普通放行与 open 态 forcePass 放行的 promise 均不带标记，
 // 仅半开探测放行携带。
 func TestState_ProbePromiseCarriesProbeFlag(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1), WithForcePass(2*time.Second))
 	ctx := context.Background()

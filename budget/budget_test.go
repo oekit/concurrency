@@ -11,10 +11,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
-func newTestLedger() (*Ledger, *fakeClock) {
-	clk := newFakeClock(time.Unix(0, 0))
+func newTestLedger() (*Ledger, *clocktest.FakeClock) {
+	clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 	l := NewLedger(map[Dimension]int64{
 		"bytes": 100,
 		"calls": 5,
@@ -257,15 +259,6 @@ func TestWithClock_NilKeepsDefaultClock(t *testing.T) {
 		t.Fatalf("swept %d entries, want 1", n)
 	}
 }
-
-// fakeClock 是可注入时钟的最小实现（与 batch/shedding 测试同形）。
-type fakeClock struct{ t time.Time }
-
-func newFakeClock(start time.Time) *fakeClock { return &fakeClock{t: start} }
-
-func (c *fakeClock) Now() time.Time { return c.t }
-
-func (c *fakeClock) Advance(d time.Duration) { c.t = c.t.Add(d) }
 
 // bareOptionRe 匹配裸 `Option` 类型声明（`type Option func(...)` / `type Option = ...`），
 // 不误伤 XxxOption（词边界）与注释/字符串中的单词。
