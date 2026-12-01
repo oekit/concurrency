@@ -5,31 +5,46 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/oekit/concurrency/async"
 )
 
 // TestFlight_PanicWaiterErrorTyped 钉住 #12：fn panic 时 waiter 拿到的错误
 // errors.As 可辨 *async.PanicError（前缀文案保留），首个 caller 仍收到原始 panic。
+// 时序确定性化：leader 的 fn 挂在 release 信号上，main 直读 call.waiters 确认
+// waiter 已注册（waitForWaiter，与 NilCtx 用例同款）才放行 panic——不 sleep 猜时序。
 func TestFlight_PanicWaiterErrorTyped(t *testing.T) {
 	f := New[string]()
 	key := "panic-typed"
 
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
 	go func() {
 		defer func() { _ = recover() }() // 首个 caller 收到 re-panic
 		_, _ = f.Do(context.Background(), key, func(ctx context.Context) (string, error) {
-			time.Sleep(50 * time.Millisecond) // 给 main 时间注册为 waiter
+			calls.Add(1)
+			close(entered)
+			<-release // waiter 注册完成后 main 才放行：panic 必然落在注册之后
 			panic("do-not-do-this")
 		})
 	}()
+	<-entered
 
-	time.Sleep(10 * time.Millisecond)
-	_, err := f.Do(context.Background(), key, func(ctx context.Context) (string, error) {
-		return "", errors.New("should-not-run")
-	})
+	waiterDone := make(chan error, 1)
+	go func() {
+		_, err := f.Do(context.Background(), key, func(ctx context.Context) (string, error) {
+			return "", errors.New("should-not-run")
+		})
+		waiterDone <- err
+	}()
+	waitForWaiter(t, f, key, 1, &calls, 1)
+	close(release)
 
+	err := <-waiterDone
 	var pe *async.PanicError
 	if !errors.As(err, &pe) || pe.Value != "do-not-do-this" {
 		t.Fatalf("waiter err = %v, want *PanicError", err)
@@ -41,14 +56,17 @@ func TestFlight_PanicWaiterErrorTyped(t *testing.T) {
 
 // TestFlight_DoShared 钉住 #18：DoShared 返回 Shared 折叠标记——
 // 首个 caller false，并发 waiter true；Do 保持 (T, error) 不动。
+// waiter 注册走直读 waiters 的确定性等待（waitForWaiter），不 sleep 猜时序。
 func TestFlight_DoShared(t *testing.T) {
 	f := New[string]()
 	key := "shared-key"
 	started := make(chan struct{})
 	release := make(chan struct{})
 
+	var calls atomic.Int32
 	go func() {
 		_, _, _ = f.DoShared(context.Background(), key, func(ctx context.Context) (string, error) {
+			calls.Add(1)
 			close(started)
 			<-release
 			return "leader-result", nil
@@ -67,20 +85,23 @@ func TestFlight_DoShared(t *testing.T) {
 		close(sharedDone)
 	}()
 
-	time.Sleep(20 * time.Millisecond)
+	waitForWaiter(t, f, key, 1, &calls, 1)
 	close(release)
 	<-sharedDone
 }
 
 // TestFlight_ResultWaiters 钉住 #18 附带：DoChan 的 Result.Waiters 反映
 // 「这一轮折叠掉的调用方数」（leader 记 1，每个 waiter 计入）。
+// waiter 注册走直读 waiters 的确定性等待（waitForWaiter），不 sleep 猜时序。
 func TestFlight_ResultWaiters(t *testing.T) {
 	f := New[string]()
 	key := "waiters-key"
 	started := make(chan struct{})
 	release := make(chan struct{})
 
+	var calls atomic.Int32
 	resCh := f.DoChan(context.Background(), key, func(ctx context.Context) (string, error) {
+		calls.Add(1)
 		close(started)
 		<-release
 		return "leader", nil
@@ -95,14 +116,13 @@ func TestFlight_ResultWaiters(t *testing.T) {
 		waiterDone <- res.Waiters
 	}()
 
-	time.Sleep(20 * time.Millisecond)
+	waitForWaiter(t, f, key, 1, &calls, 1)
 	close(release)
-	got := <-waiterDone
+	<-waiterDone // waiter 结果已投递（同步屏障；waiter 视角的 Waiters 不另行断言）
 	res := <-resCh
 	if res.Waiters < 1 {
 		t.Fatalf("leader Waiters = %d, want >= 1（折叠掉的 waiter 数）", res.Waiters)
 	}
-	_ = got
 }
 
 // TestFlight_NilCtxTreatedAsBackground 锁定 #249（#159 口径清尾）：nil ctx =

@@ -781,6 +781,8 @@ func TestState_ConsecutiveTripProbeCycle(t *testing.T) {
 // TestState_ConcurrentAllowReport 并发放行与回报的状态机一致性（-race 看门）：
 // 多 goroutine 同时 AllowGen/Pass/Fail/AbandonGen + 时钟推进驱动探测调度与回收，
 // 全程无数据竞争、无 panic（状态迁移自洽性由代校验保证）。
+// 工作量按操作数定额而非按时间窗（worker 跑满即收），时钟推进线程用 stop
+// 通道收口——无 sleep。
 func TestState_ConcurrentAllowReport(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newProbeTestBreaker(clock, 10*time.Millisecond)
@@ -788,31 +790,27 @@ func TestState_ConcurrentAllowReport(t *testing.T) {
 
 	fillFailures(t, b)
 
-	var wg sync.WaitGroup
-	stop := make(chan struct{})
+	const opsPerWorker = 400
 
 	// 时钟推进线程：驱动探测调度/超时回收/窗口滚动
-	wg.Go(func() {
+	var advancer sync.WaitGroup
+	stop := make(chan struct{})
+	advancer.Go(func() {
 		for {
 			select {
 			case <-stop:
 				return
 			default:
 				clock.Advance(5 * time.Millisecond)
-				time.Sleep(time.Millisecond)
 			}
 		}
 	})
 
 	// 放行/回报线程：覆盖普通放行、探测放行、探测迁移、显式放弃全路径
+	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Go(func() {
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
+			for range opsPerWorker {
 				p, gen, err := b.AllowGen(ctx)
 				if err == nil {
 					if i%2 == 0 {
@@ -826,9 +824,9 @@ func TestState_ConcurrentAllowReport(t *testing.T) {
 		})
 	}
 
-	time.Sleep(100 * time.Millisecond)
-	close(stop)
 	wg.Wait()
+	close(stop)
+	advancer.Wait()
 }
 
 // TestState_ConsecutiveTripStopsTraffic #25 复现场景回归：WithConsecutiveFailures(3)

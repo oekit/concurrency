@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // TestKeyedLimiter_ReplaceIfChanged 元数据比对热更（#141）：同速率不换桶（余量
@@ -247,8 +248,10 @@ func TestKeyedLimiter_EvictCallback_BackgroundSweep(t *testing.T) {
 }
 
 // TestKeyedLimiter_EvictCallback_SweepOnPressure 表满 sweep-on-pressure 路径同样
-// 触发回调与计数（拒绝路径的回收也要可观测，#142）。
+// 触发回调与计数（拒绝路径的回收也要可观测，#142）。空闲判定走注入时钟
+// （#341 口径）：Allow("b") 的建桶路径同步触发 sweep-on-pressure——无 sleep。
 func TestKeyedLimiter_EvictCallback_SweepOnPressure(t *testing.T) {
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	type evict struct {
 		key  string
 		idle time.Duration
@@ -257,12 +260,13 @@ func TestKeyedLimiter_EvictCallback_SweepOnPressure(t *testing.T) {
 	kl := NewKeyedLimiterOf[string](func() Limiter { return NewTokenBucket(10, 10) },
 		WithMaxEntries[string](1),
 		WithIdleTTL[string](30*time.Millisecond),
+		WithClock[string](clock.Now),
 		WithEvictCallback[string](func(key string, idle time.Duration) { ch <- evict{key, idle} }),
 	)
 	defer kl.Close(context.Background())
 
-	kl.Allow("a") // 登记唯一名额
-	time.Sleep(60 * time.Millisecond)
+	kl.Allow("a")              // 登记唯一名额
+	clock.Advance(time.Minute) // a 越过 idle TTL（判定走注入时钟，确定性过期）
 	// b 的建桶路径触发 sweep-on-pressure：回收 a、登记 b 并放行
 	if !kl.Allow("b") {
 		t.Fatal("b should reclaim idle a and register")

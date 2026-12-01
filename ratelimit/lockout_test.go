@@ -23,6 +23,17 @@ func newTestLockout(clock *clocktest.FakeClock, mutate func(*LockoutConfig)) *Lo
 	return NewLockout(cfg)
 }
 
+// sweepNow 同步跑一轮空闲清扫（确定性直驱）：#363 骨架单源——后台清扫循环与
+// 表满 sweep-on-pressure 共用同一 sweepLocked，过期判定走注入时钟，测试直驱
+// 同一实现即可观察清扫行为，不必等真实 ticker 的节奏（Lockout 无回收观测回调，
+// 事件驱动不可用；后台循环本身的存活另由 TestLockout_CleanupSurvivesTinyIdleTTL
+// 覆盖）。
+func sweepNow(l *Lockout, now time.Time) {
+	l.reg.Lock()
+	l.reg.sweepLocked(now)
+	l.reg.Unlock()
+}
+
 // TestLockout_ConfigValidation 必填语义参数非法值 panic（配置错误启动即暴露）。
 func TestLockout_ConfigValidation(t *testing.T) {
 	base := LockoutConfig{Window: time.Minute, Threshold: 3, LockDuration: time.Minute}
@@ -219,7 +230,9 @@ func TestLockout_MaxEntriesFailsOpen(t *testing.T) {
 
 // TestLockout_LockedEntrySurvivesIdleSweep 空闲回收不驱逐锁定条目（提前驱逐等于
 // 提前解锁——安全语义）；锁定解除后条目按空闲计时正常回收、容量腾出。
-// 判定全部走注入时钟（确定性），真实 ticker 只定清扫节奏。
+// 判定与清扫全部走注入时钟（确定性）：RecordFailure("b") 的登记路径在表满时
+// 同步触发 sweep-on-pressure（#363 骨架单源，与后台清扫同一 sweepLocked）——
+// 无 sleep 等真实 ticker。
 func TestLockout_LockedEntrySurvivesIdleSweep(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
@@ -233,9 +246,9 @@ func TestLockout_LockedEntrySurvivesIdleSweep(t *testing.T) {
 	if locked, _ := lo.RecordFailure("a"); !locked {
 		t.Fatal("threshold=1 must lock on first failure")
 	}
-	// 空闲已超 TTL 但锁定仍有效：清扫不得驱逐（容量仍被占用）
+	// 空闲已超 TTL 但锁定仍有效：b 的登记尝试触发 sweep，清扫必须跳过锁定
+	// 条目（不得提前解锁）⇒ 容量仍被占用 ⇒ b fail-open。
 	clock.Advance(100 * time.Millisecond)
-	time.Sleep(80 * time.Millisecond) // 真实 ticker（ttl/2 = 15ms）多轮清扫
 	if locked, remain := lo.CheckLocked("a"); !locked || remain <= 0 {
 		t.Fatalf("locked entry reclaimed early: (%v, %v) — eviction must skip locked entries", locked, remain)
 	}
@@ -247,11 +260,10 @@ func TestLockout_LockedEntrySurvivesIdleSweep(t *testing.T) {
 	}
 
 	// 锁定到期 **且样本老化出窗口**：条目既无锁定、窗口内也无有效样本 ⇒
-	// 清扫回收，容量腾出，新 key 正常登记（阈值 1 → 登记即锁定）。
+	// sweep 回收，容量腾出，新 key 正常登记（阈值 1 → 登记即锁定）。
 	// 注意：窗口内仍有有效样本的条目不再被空闲回收（#83），故这里必须把
 	// 时钟推过整个窗口（10m）才能观察到回收。
 	clock.Advance(11 * time.Minute)
-	time.Sleep(80 * time.Millisecond)
 	if locked, _ := lo.RecordFailure("b"); !locked {
 		t.Fatal("b must register after reclaim (threshold=1 locks it immediately)")
 	}
@@ -269,8 +281,9 @@ func TestLockout_LockedEntrySurvivesIdleSweep(t *testing.T) {
 // 要防的攻击形态）。
 //
 // 复现手法与 issue 一致：失败间隔 61s（远超 IdleTTL），全部落在 10m 窗口内。
-// IdleTTL 取 200ms 而非缺省 1m，是为了让后台清扫的 ticker（IdleTTL/2 = 100ms）
-// 在测试时限内真的跑起来——空闲判定用注入时钟，与 ticker 的真实节奏无关。
+// IdleTTL 取 200ms 而非缺省 1m：61s 间隔远超它，构成「空闲超 TTL 但窗口内
+// 仍有样本」的攻击形态。清扫用 sweepNow 确定性直驱（与后台清扫同一实现），
+// 每次失败间隔都真实跑过一轮清扫——样本若被误回收，第 5 次必然锁不上。
 func TestLockout_WindowSurvivesIdleReclaim(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
@@ -284,7 +297,7 @@ func TestLockout_WindowSurvivesIdleReclaim(t *testing.T) {
 		if i > 1 {
 			// 间隔攻击形态：每次失败间隔 61s > IdleTTL，但仍在 10m 窗口内。
 			clock.Advance(61 * time.Second)
-			time.Sleep(250 * time.Millisecond) // 等清扫 ticker（100ms）真跑几轮
+			sweepNow(lo, clock.Now()) // 确定性跑一轮清扫：窗口内样本必须幸存
 		}
 		locked, _ := lo.RecordFailure("alice")
 		if i < 5 && locked {
@@ -310,9 +323,9 @@ func TestLockout_AgedOutSampleStillReclaimed(t *testing.T) {
 	if locked, _ := lo.RecordFailure("alice"); locked {
 		t.Fatal("failure 1 must not lock")
 	}
-	// 推过整个窗口（10m）：样本老化出窗口，条目可回收。
+	// 推过整个窗口（10m）：样本老化出窗口，条目可回收（确定性直驱清扫）。
 	clock.Advance(11 * time.Minute)
-	time.Sleep(250 * time.Millisecond)
+	sweepNow(lo, clock.Now())
 
 	if lo.Len() != 0 {
 		t.Fatalf("len = %d, want 0 (entry with no in-window sample must be reclaimed)", lo.Len())
@@ -337,7 +350,8 @@ func TestLockout_GenericKey(t *testing.T) {
 }
 
 // TestLockout_ConcurrentHammer 并发失败记录/查询/清零 + 时钟推进（-race 看门）：
-// 全程无数据竞争、无 panic（状态全部由单一 mu 串行化）。
+// 全程无数据竞争、无 panic（状态全部由单一 mu 串行化）。工作量按操作数定额
+// 而非按时间窗（worker 跑满即收），时钟推进线程用 stop 通道收口——无 sleep。
 func TestLockout_ConcurrentHammer(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	cfg := LockoutConfig{
@@ -347,46 +361,42 @@ func TestLockout_ConcurrentHammer(t *testing.T) {
 	lo := NewLockoutOf[int](cfg)
 	defer lo.Close(context.Background())
 
-	var wg sync.WaitGroup
-	stop := make(chan struct{})
+	const opsPerWorker = 400
 
-	wg.Go(func() {
+	var advancer sync.WaitGroup
+	stop := make(chan struct{})
+	advancer.Go(func() {
 		for {
 			select {
 			case <-stop:
 				return
 			default:
 				clock.Advance(time.Second)
-				time.Sleep(time.Millisecond)
 			}
 		}
 	})
 
+	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Go(func() {
 			key := i % 16
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
+			for range opsPerWorker {
 				switch key % 4 {
 				case 0:
-					_, _ = lo.RecordFailure(key)
+					lo.RecordFailure(key)
 				case 1:
-					_, _ = lo.CheckLocked(key)
+					lo.CheckLocked(key)
 				case 2:
 					lo.Reset(key)
 				default:
-					_, _ = lo.RecordFailure(key)
-					_, _ = lo.CheckLocked(key)
+					lo.RecordFailure(key)
+					lo.CheckLocked(key)
 				}
 			}
 		})
 	}
 
-	time.Sleep(100 * time.Millisecond)
-	close(stop)
 	wg.Wait()
+	close(stop)
+	advancer.Wait()
 }
