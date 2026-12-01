@@ -2,35 +2,15 @@ package ratelimit
 
 import (
 	"context"
-
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
-// lockoutStart 假时钟起点：非零真实量级时刻。
-var lockoutStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-
-// fakeLockClock 可手动推进的假时钟（与 budget/breaker 的确定性测试手法一致）。
-type fakeLockClock struct {
-	mu sync.Mutex
-	t  time.Time
-}
-
-func (c *fakeLockClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.t
-}
-
-func (c *fakeLockClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.t = c.t.Add(d)
-}
-
 // newTestLockout 构造注入假时钟的防爆破锁（窗口 10m / 阈值 3 / 锁定 5m 为缺省口径）。
-func newTestLockout(clock *fakeLockClock, mutate func(*LockoutConfig)) *Lockout {
+func newTestLockout(clock *clocktest.FakeClock, mutate func(*LockoutConfig)) *Lockout {
 	cfg := LockoutConfig{
 		Window:       10 * time.Minute,
 		Threshold:    3,
@@ -70,7 +50,7 @@ func TestLockout_ConfigValidation(t *testing.T) {
 // TestLockout_TripsAndExpires 阈值前不锁定；第 N 次失败触发锁定（剩余=全额）；
 // 剩余时长随时间衰减；到期自动解除。
 func TestLockout_TripsAndExpires(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, nil)
 	defer lo.Close(context.Background())
 
@@ -109,7 +89,7 @@ func TestLockout_TripsAndExpires(t *testing.T) {
 // TestLockout_WindowSliding 滑动窗口计数：窗口内样本累计触发；窗口外样本自然老化
 // 不计数。
 func TestLockout_WindowSliding(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, nil)
 	defer lo.Close(context.Background())
 
@@ -126,7 +106,7 @@ func TestLockout_WindowSliding(t *testing.T) {
 	}
 
 	// 滑动路径：t0/9m 失败两次 → 9m+1s 第三次（三样本全在 10m 窗口内）→ 锁定
-	clock2 := &fakeLockClock{t: lockoutStart}
+	clock2 := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo2 := newTestLockout(clock2, nil)
 	defer lo2.Close(context.Background())
 	_, _ = lo2.RecordFailure("slide")
@@ -143,7 +123,7 @@ func TestLockout_WindowSliding(t *testing.T) {
 // TestLockout_ResetClearsFailuresAndLock Reset 清零失败计数（重新累计），
 // 亦解除现存锁定（管理员解封）；未登记 key 为 no-op。
 func TestLockout_ResetClearsFailuresAndLock(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, nil)
 	defer lo.Close(context.Background())
 
@@ -177,7 +157,7 @@ func TestLockout_ResetClearsFailuresAndLock(t *testing.T) {
 // TestLockout_RepeatOffenderReLocks 重复违规者语义：锁定到期后旧失败仍在窗口内，
 // 首个新失败即重新锁定（对齐 fail2ban findtime 行为，文档化于类型注释）。
 func TestLockout_RepeatOffenderReLocks(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) { c.LockDuration = 2 * time.Minute })
 	defer lo.Close(context.Background())
 
@@ -197,7 +177,7 @@ func TestLockout_RepeatOffenderReLocks(t *testing.T) {
 // TestLockout_NoExtendWhileLocked 锁定不因后续失败延长：锁定 1m 后再失败，
 // 剩余时长保持衰减口径而非重新全额。
 func TestLockout_NoExtendWhileLocked(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, nil)
 	defer lo.Close(context.Background())
 
@@ -213,7 +193,7 @@ func TestLockout_NoExtendWhileLocked(t *testing.T) {
 // TestLockout_MaxEntriesFailsOpen 容量护栏 fail-open：表满时未登记 key 的失败样本
 // 丢弃（不误伤合法 key 的认证可用性）并计入 OverCapHits；已登记 key 照常触发锁定。
 func TestLockout_MaxEntriesFailsOpen(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
 		c.MaxEntries = 1
 		c.IdleTTL = time.Hour // 防清扫抢先
@@ -241,7 +221,7 @@ func TestLockout_MaxEntriesFailsOpen(t *testing.T) {
 // 提前解锁——安全语义）；锁定解除后条目按空闲计时正常回收、容量腾出。
 // 判定全部走注入时钟（确定性），真实 ticker 只定清扫节奏。
 func TestLockout_LockedEntrySurvivesIdleSweep(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
 		c.Threshold = 1
 		c.LockDuration = time.Minute
@@ -292,7 +272,7 @@ func TestLockout_LockedEntrySurvivesIdleSweep(t *testing.T) {
 // IdleTTL 取 200ms 而非缺省 1m，是为了让后台清扫的 ticker（IdleTTL/2 = 100ms）
 // 在测试时限内真的跑起来——空闲判定用注入时钟，与 ticker 的真实节奏无关。
 func TestLockout_WindowSurvivesIdleReclaim(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
 		c.Threshold = 5
 		c.LockDuration = time.Minute
@@ -320,7 +300,7 @@ func TestLockout_WindowSurvivesIdleReclaim(t *testing.T) {
 // 老化后，条目仍应被空闲回收（回收判据不能退化成「永不回收」——否则表只增不减，
 // 容量护栏会被死条目占满）。
 func TestLockout_AgedOutSampleStillReclaimed(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
 		c.Threshold = 5
 		c.IdleTTL = 200 * time.Millisecond
@@ -341,7 +321,7 @@ func TestLockout_AgedOutSampleStillReclaimed(t *testing.T) {
 
 // TestLockout_GenericKey 泛型 key：uint 主键直用（对齐 KeyedLimiterOf 惯例）。
 func TestLockout_GenericKey(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := NewLockoutOf[uint](LockoutConfig{
 		Window: time.Minute, Threshold: 2, LockDuration: time.Minute, Now: clock.Now,
 	})
@@ -359,7 +339,7 @@ func TestLockout_GenericKey(t *testing.T) {
 // TestLockout_ConcurrentHammer 并发失败记录/查询/清零 + 时钟推进（-race 看门）：
 // 全程无数据竞争、无 panic（状态全部由单一 mu 串行化）。
 func TestLockout_ConcurrentHammer(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	cfg := LockoutConfig{
 		Window: 10 * time.Minute, Threshold: 3, LockDuration: 5 * time.Minute,
 		MaxEntries: 64, Now: clock.Now,

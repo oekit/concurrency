@@ -2,26 +2,14 @@ package window
 
 import (
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // bucketInterval 单桶时间宽度；测试用假时钟推进，不真实 sleep。
 const bucketInterval = time.Millisecond * 50
-
-// fakeClock 可手动推进的假时钟（原子计数，供并发测试安全读写）。
-type fakeClock struct {
-	nanos atomic.Int64
-}
-
-func (c *fakeClock) Now() time.Time {
-	return time.Unix(0, c.nanos.Load())
-}
-
-func (c *fakeClock) Advance(d time.Duration) {
-	c.nanos.Add(int64(d))
-}
 
 func newTestBucket() *Bucket[float64] {
 	return new(Bucket[float64])
@@ -84,7 +72,7 @@ func TestRollingWindow_NilClockFallback(t *testing.T) {
 
 func TestRollingWindow_Add(t *testing.T) {
 	const size = 3
-	clk := &fakeClock{}
+	clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 	r := NewRollingWindow[float64, *Bucket[float64]](newTestBucket, size, bucketInterval,
 		WithWindowClock[float64, *Bucket[float64]](clk.Now))
 	listBuckets := func() (sums []float64, counts []int64) {
@@ -126,7 +114,7 @@ func TestRollingWindow_Add(t *testing.T) {
 // 推进后过期桶惰性清零、整窗过期后 Reduce 无有效桶。
 func TestRollingWindow_Reset(t *testing.T) {
 	const size = 3
-	clk := &fakeClock{}
+	clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 	r := NewRollingWindow[float64, *Bucket[float64]](newTestBucket, size, bucketInterval,
 		WithWindowClock[float64, *Bucket[float64]](clk.Now),
 		IgnoreCurrentBucket[float64, *Bucket[float64]]())
@@ -181,7 +169,7 @@ func TestRollingWindow_Reduce(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			clk := &fakeClock{}
+			clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 			opts := append([]WindowOption[float64, *Bucket[float64]]{WithWindowClock[float64, *Bucket[float64]](clk.Now)}, test.opts...)
 			r := NewRollingWindow[float64, *Bucket[float64]](newTestBucket, size, bucketInterval, opts...)
 			for x := range size {
@@ -208,7 +196,7 @@ func TestRollingWindow_Reduce(t *testing.T) {
 func TestRollingWindow_BucketTimeBoundary(t *testing.T) {
 	const size = 3
 	interval := time.Millisecond * 30
-	clk := &fakeClock{}
+	clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 	r := NewRollingWindow[float64, *Bucket[float64]](newTestBucket, size, interval,
 		WithWindowClock[float64, *Bucket[float64]](clk.Now))
 	listBuckets := func() []float64 {
@@ -265,7 +253,7 @@ func (b *maxBucket) Reset() {
 // TestRollingWindow_CustomBucket 覆盖自定义 bucket 工厂与 Reduce 聚合。
 func TestRollingWindow_CustomBucket(t *testing.T) {
 	const size = 3
-	clk := &fakeClock{}
+	clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 	r := NewRollingWindow[int64, *maxBucket](func() *maxBucket { return new(maxBucket) }, size, bucketInterval,
 		WithWindowClock[int64, *maxBucket](clk.Now))
 	aggregate := func() (maxV, total int64) {
@@ -303,7 +291,7 @@ func TestRollingWindow_CustomBucket(t *testing.T) {
 func TestRollingWindow_DataRace(t *testing.T) {
 	const size = 3
 	const iterations = 200
-	clk := &fakeClock{}
+	clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 	r := NewRollingWindow[float64, *Bucket[float64]](newTestBucket, size, bucketInterval,
 		WithWindowClock[float64, *Bucket[float64]](clk.Now))
 
@@ -352,7 +340,7 @@ func equalValues[T comparable](got, want []T) bool {
 // 时间簿记（offset/lastTime）保留——Reset 后继续 Add/跨桶推进语义与新建窗口一致。
 func TestRollingWindow_ExplicitReset(t *testing.T) {
 	const size = 3
-	clk := &fakeClock{}
+	clk := clocktest.NewFakeClock(clocktest.TestEpoch())
 	r := NewRollingWindow[float64, *Bucket[float64]](newTestBucket, size, bucketInterval,
 		WithWindowClock[float64, *Bucket[float64]](clk.Now))
 	sum := func() float64 {

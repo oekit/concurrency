@@ -6,6 +6,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // 限流器可观测面 + 阻塞等待档（#92）：
@@ -22,7 +24,7 @@ var (
 
 // 剩余配额读出口不消耗配额，且随消费递减。
 func TestTokenBucket_Tokens_ReflectsConsumption(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	tb := NewTokenBucketFloat(10, 2, WithTokenClock(clock.Now)) // 10 rps, burst 2
 
 	if got := tb.Tokens(); got != 2 {
@@ -51,7 +53,7 @@ func TestTokenBucket_Tokens_ReflectsConsumption(t *testing.T) {
 
 // 剩余配额按**注入时钟**恢复（无 sleep、确定性）。
 func TestTokenBucket_Tokens_RecoversWithInjectedClock(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	tb := NewTokenBucketFloat(10, 1, WithTokenClock(clock.Now)) // 10 rps, burst 1
 
 	if !tb.Allow() {
@@ -80,7 +82,7 @@ func TestTokenBucket_NewTokenBucketFloat_EqualsNewTokenBucket(t *testing.T) {
 
 // Wait 阻塞到有配额：拿得到令牌时返回 nil，且**消费掉**那个令牌。
 func TestTokenBucket_Wait_ConsumesToken(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	tb := NewTokenBucketFloat(1000, 1, WithTokenClock(clock.Now))
 
 	if !tb.Allow() {
@@ -100,7 +102,7 @@ func TestTokenBucket_Wait_ConsumesToken(t *testing.T) {
 
 // Wait 在 ctx 取消时返回 ctx.Err()，且**不消耗配额**（取消不是消费）。
 func TestTokenBucket_Wait_ContextCanceledDoesNotConsume(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	tb := NewTokenBucketFloat(1000, 1, WithTokenClock(clock.Now))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -116,7 +118,7 @@ func TestTokenBucket_Wait_ContextCanceledDoesNotConsume(t *testing.T) {
 
 // 等待途中 ctx 取消：返回 ctx.Err()，配额归还（不消耗）。
 func TestTokenBucket_Wait_CancelDuringWaitReturnsErr(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	tb := NewTokenBucketFloat(1, 1, WithTokenClock(clock.Now)) // 1 rps → 等待 1s
 
 	if !tb.Allow() {
@@ -132,7 +134,7 @@ func TestTokenBucket_Wait_CancelDuringWaitReturnsErr(t *testing.T) {
 
 // n 超过 burst：永远等不到 → ErrBurstTooSmall（不是 ctx 取消类失败）。
 func TestTokenBucket_WaitN_BurstTooSmall(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	tb := NewTokenBucketFloat(10, 1, WithTokenClock(clock.Now))
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -235,7 +237,7 @@ func TestSlidingWindow_Wait_ContextCanceled(t *testing.T) {
 
 // Tokens 是实时读出口：不消耗配额（连续读数稳定）。
 func TestTokenBucket_Tokens_IsReadOnly(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	tb := NewTokenBucketFloat(10, 2, WithTokenClock(clock.Now))
 
 	first := tb.Tokens()

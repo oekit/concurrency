@@ -10,19 +10,17 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
-// throttleStart 假时钟起点（与 lockoutStart 同量级但不共用，避免跨用例干扰）。
-var throttleStart = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-
-func newTestThrottle[K comparable](window time.Duration, clock *fakeLockClock) *Throttle[K] {
+func newTestThrottle[K comparable](window time.Duration, clock *clocktest.FakeClock) *Throttle[K] {
 	return NewThrottle[K](window, WithThrottleClock(clock.Now))
 }
 
 // TestThrottle_FirstThenSuppress 钉住核心契约：窗口内首个放行、后续静默抑制，
 // 且被抑制的调用**不执行 fn**、**不报错**。
 func TestThrottle_FirstThenSuppress(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Minute, clock)
 
 	var runs atomic.Int32
@@ -50,7 +48,7 @@ func TestThrottle_FirstThenSuppress(t *testing.T) {
 // TestThrottle_WindowElapsesReleasesAgain 钉住窗口以「上次放行时刻」为锚点：
 // 满窗口后再次放行一次。
 func TestThrottle_WindowElapsesReleasesAgain(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Minute, clock)
 
 	var runs atomic.Int32
@@ -74,7 +72,7 @@ func TestThrottle_WindowElapsesReleasesAgain(t *testing.T) {
 
 // TestThrottle_KeyIsolation 钉住按 key 独立记账：不同 key 互不抑制。
 func TestThrottle_KeyIsolation(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[uint](time.Minute, clock)
 
 	var runs atomic.Int32
@@ -99,7 +97,7 @@ func TestThrottle_KeyIsolation(t *testing.T) {
 // 这是本包最容易写错的一条：写失败等于「没写」，若仍记成已消费，时间戳会整整
 // 一个窗口得不到更新。
 func TestThrottle_ErrorRollsBackStamp(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Minute, clock)
 
 	boom := errors.New("落库失败")
@@ -124,7 +122,7 @@ func TestThrottle_PanicRecoveredAndRolledBack(t *testing.T) {
 	async.SetPanicHandler(nil)
 	defer async.SetPanicHandler(nil)
 
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Minute, clock)
 
 	ran, err := th.Do(context.Background(), "k", func(context.Context) error { panic("touch 崩了") })
@@ -144,7 +142,7 @@ func TestThrottle_PanicRecoveredAndRolledBack(t *testing.T) {
 
 // TestThrottle_NonPositiveWindowDisables 钉住：window <= 0 ⇒ 不抑制（配置关掉节流）。
 func TestThrottle_NonPositiveWindowDisables(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](0, clock)
 
 	var runs atomic.Int32
@@ -168,7 +166,7 @@ func TestThrottle_NonPositiveWindowDisables(t *testing.T) {
 // TestThrottle_MaxEntriesEvicts 钉住容量护栏：条目数不越界，且被淘汰的 key
 // fail-open（下一次调用重新放行，最坏只是多写一次）。
 func TestThrottle_MaxEntriesEvicts(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := NewThrottle[int](time.Hour, WithThrottleClock(clock.Now), WithThrottleMaxEntries(2))
 
 	for _, k := range []int{1, 2, 3, 4} {
@@ -184,7 +182,7 @@ func TestThrottle_MaxEntriesEvicts(t *testing.T) {
 // TestThrottle_SweepAndForget 钉住两个显式出口：Sweep 回收过期条目并返回条数；
 // Forget 让指定 key 立刻可再用。
 func TestThrottle_SweepAndForget(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Minute, clock)
 
 	fn := func(context.Context) error { return nil }
@@ -219,7 +217,7 @@ func TestThrottle_SweepAndForget(t *testing.T) {
 // TestThrottle_ConcurrentSingleRun 钉住并发下「同 key 只执行一次」：
 // 100 个 goroutine 抢同一 key，fn 必须恰好执行 1 次（-race 下同时验数据竞争）。
 func TestThrottle_ConcurrentSingleRun(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Hour, clock)
 
 	var runs atomic.Int32
@@ -248,7 +246,7 @@ func TestThrottle_ConcurrentSingleRun(t *testing.T) {
 // TestThrottle_SlowFnDoesNotBlockOtherKeys 钉住：fn 不持锁执行——慢 fn 不能把
 // 其它 key（以及被抑制的调用）堵在锁上。
 func TestThrottle_SlowFnDoesNotBlockOtherKeys(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Hour, clock)
 
 	release := make(chan struct{})
@@ -299,7 +297,7 @@ func TestThrottle_SlowFnDoesNotBlockOtherKeys(t *testing.T) {
 // 后不再回来）的最后一枚戳不再永久滞留——写路径每窗口至多一次的顺手清扫把
 // 已过期条目回收，缺省 max=0 档的记账面收敛到「一个窗口内的活跃 key 量级」。
 func TestThrottle_ZombieEntriesReapedOnWrite(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Minute, clock)
 
 	nop := func(context.Context) error { return nil }
@@ -336,7 +334,7 @@ func TestThrottle_ZombieEntriesReapedOnWrite(t *testing.T) {
 // TestThrottle_ZombieSweepNotAffectSuppression 顺手清扫只删已过期条目——
 // 窗口内仍有效的戳不得被误删（抑制判定与 Suppressed 计数不受影响）。
 func TestThrottle_ZombieSweepNotAffectSuppression(t *testing.T) {
-	clock := &fakeLockClock{t: throttleStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	th := newTestThrottle[string](time.Minute, clock)
 
 	nop := func(context.Context) error { return nil }

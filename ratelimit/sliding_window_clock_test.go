@@ -3,12 +3,14 @@ package ratelimit
 import (
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // concurrency#341：时钟注入——假时钟下全路径确定性（无 sleep），与
 // TokenBucket WithTokenClock / LockoutConfig.Now 同族口径。
 func TestSlidingWindowClockInjection(t *testing.T) {
-	clock := &fakeLockClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	sw := NewSlidingWindow(time.Minute, 2, WithSlidingWindowClock(clock.Now))
 
 	// 配额用尽

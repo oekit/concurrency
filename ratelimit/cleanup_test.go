@@ -2,9 +2,10 @@ package ratelimit
 
 import (
 	"context"
-
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // TestCleanupInterval 清扫节奏下限（#84）：
@@ -61,7 +62,7 @@ func TestKeyedLimiter_CleanupSurvivesTinyTTL(t *testing.T) {
 // time.NewTicker(0) panic ⇒ 后台清扫协程死亡 ⇒ 空闲条目永不回收
 // （entries 无界增长，容量护栏永远等不到腾位）。
 func TestLockout_CleanupSurvivesTinyIdleTTL(t *testing.T) {
-	clock := &fakeLockClock{t: lockoutStart}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	lo := newTestLockout(clock, func(c *LockoutConfig) {
 		c.IdleTTL = time.Nanosecond
 	})
