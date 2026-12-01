@@ -41,10 +41,16 @@ func TestCleanupInterval(t *testing.T) {
 //
 // 断言的是「清扫还在跑」而非「没有 panic」：panic 被 recover 后从外部不可见，
 // 但清扫协程一旦死亡，空闲条目就再也回收不掉（修复前本测试必然超时失败）。
+// 等待用回收回调事件驱动（WithEvictCallback 发信号 + select 超时兜底在失败路径），
+// 不轮询猜 ticker 节奏。
 func TestKeyedLimiter_CleanupSurvivesTinyTTL(t *testing.T) {
-	kl := NewKeyedLimiter(func() Limiter {
+	evicted := make(chan string, 4)
+	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(10, 20)
-	}, time.Nanosecond)
+	},
+		WithIdleTTL[string](time.Nanosecond),
+		WithEvictCallback[string](func(key string, _ time.Duration) { evicted <- key }),
+	)
 	defer kl.Close(context.Background())
 
 	if !kl.Allow("k") {
@@ -54,8 +60,18 @@ func TestKeyedLimiter_CleanupSurvivesTinyTTL(t *testing.T) {
 		t.Fatalf("Len()=%d, want 1", kl.Len())
 	}
 
-	// 清扫节奏下限 1s ⇒ 轮询等它真的跑一轮
-	waitFor(t, 3*time.Second, func() bool { return kl.Len() == 0 })
+	// 清扫节奏下限 1s ⇒ 事件驱动等它真的跑一轮（超时 = 清扫协程已死）
+	select {
+	case key := <-evicted:
+		if key != "k" {
+			t.Fatalf("evicted key=%s, want k", key)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("清扫协程未在超时内回收空闲条目（#84：协程死亡则永不回收）")
+	}
+	if kl.Len() != 0 {
+		t.Fatalf("Len()=%d, want 0 after eviction", kl.Len())
+	}
 }
 
 // TestLockout_CleanupSurvivesTinyIdleTTL 回归 #84：IdleTTL=1ns 时 ttl/2=0，
@@ -82,7 +98,12 @@ func TestLockout_CleanupSurvivesTinyIdleTTL(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool { return lo.Len() == 0 })
 }
 
-// waitFor 轮询等待条件成立（后台清扫走真实 ticker，非确定性 ⇒ 轮询而非固定 sleep）。
+// waitFor 轮询等待条件成立。唯一保留用途：TestLockout_CleanupSurvivesTinyIdleTTL——
+// Lockout 无回收观测回调（keyedTTLRegistry 的 onEvict 仅 KeyedLimiter 装配），
+// 且该测试断言「后台清扫协程存活」，不能改用同步 sweep 直驱，只能对真实
+// ticker 轮询。
+// 真·时间依赖：后台清扫走真实 ticker（节奏不受注入时钟控制），轮询等条件成立，
+// deadline 兜底失败路径。
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // TestNewSlidingWindow_NegativeMaxCountPanics 锁定 #135：负配额没有任何可辩护
@@ -98,15 +100,17 @@ func TestSlidingWindow_ReserveBoundedByMaxCount(t *testing.T) {
 // TestSlidingWindow_ReserveDistinctSlots 锁定 #190 的「槽位互不相同」承诺：
 // 预占时刻由 timestamps[len-maxCount]+window 边界推进——初始槽位错开 70ms 的
 // 两笔预占必须拿到错开 ~70ms 的两个槽位；修复前两笔都从最老一条（ts[0]）算
-// wait，拿到**同一时刻**（集体踩点）。
+// wait，拿到**同一时刻**（集体踩点）。记账时刻走注入时钟（#341 口径）：
+// 推进假时钟制造槽位间距，无 sleep、断言两侧都确定性。
 func TestSlidingWindow_ReserveDistinctSlots(t *testing.T) {
 	const window = 200 * time.Millisecond
-	sw := NewSlidingWindow(window, 2)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
+	sw := NewSlidingWindow(window, 2, WithSlidingWindowClock(clock.Now))
 
 	if !sw.Allow() {
 		t.Fatal("首个 Allow 应放行")
 	}
-	time.Sleep(70 * time.Millisecond) // 让第二个槽位比第一个晚 70ms
+	clock.Advance(70 * time.Millisecond) // 让第二个槽位比第一个晚 70ms
 	if !sw.Allow() {
 		t.Fatal("第二个 Allow 应放行")
 	}
@@ -129,15 +133,17 @@ func TestSlidingWindow_ReserveDistinctSlots(t *testing.T) {
 // TestSlidingWindow_ConcurrentReserveNoStampede 并发预留者拿到互不相同的槽位：
 // 预占时刻按 timestamps[len-maxCount]+window 边界推进——满窗 4 个错开 2ms 的
 // 槽位后，4 个并发 Reserve 分别落到这 4 个槽位的到期时刻，两两不同；
-// 修复前 wait 恒由 ts[0] 算出，四者同刻（集体踩点）。
+// 修复前 wait 恒由 ts[0] 算出，四者同刻（集体踩点）。记账时刻走注入时钟
+// （#341 口径）：推进假时钟错开槽位，无 sleep。
 func TestSlidingWindow_ConcurrentReserveNoStampede(t *testing.T) {
 	const maxCount = 4
-	sw := NewSlidingWindow(time.Minute, maxCount)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
+	sw := NewSlidingWindow(time.Minute, maxCount, WithSlidingWindowClock(clock.Now))
 	for i := range maxCount {
 		if !sw.Allow() {
 			t.Fatalf("第 %d 个 Allow 应放行", i+1)
 		}
-		time.Sleep(2 * time.Millisecond) // 4 个槽位两两错开 2ms，断言窗口就宽了
+		clock.Advance(2 * time.Millisecond) // 4 个槽位两两错开 2ms，断言窗口就宽了
 	}
 
 	const callers = maxCount

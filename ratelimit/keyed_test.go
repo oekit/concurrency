@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 func TestKeyedLimiter_GenericUintKey(t *testing.T) {
@@ -65,18 +67,23 @@ func TestKeyedLimiter_MaxEntriesGuards(t *testing.T) {
 	}
 }
 
+// TestKeyedLimiter_MaxEntriesReclaimsIdle 表满 sweep-on-pressure 回收 idle 条目
+// （确定性形态，对齐 keyed_clock_test.go #341 口径）：空闲判定走注入时钟，
+// Allow 新 key 的建桶路径同步触发 sweep-on-pressure——无 sleep。
 func TestKeyedLimiter_MaxEntriesReclaimsIdle(t *testing.T) {
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(10, 10)
 	},
 		WithMaxEntries[string](2),
-		WithIdleTTL[string](20*time.Millisecond),
+		WithIdleTTL[string](time.Minute),
+		WithClock[string](clock.Now),
 	)
 	defer kl.Close(context.Background())
 
 	kl.Allow("old1")
 	kl.Allow("old2")
-	time.Sleep(50 * time.Millisecond) // 超过 idle TTL
+	clock.Advance(2 * time.Minute) // 越过 idle TTL：old1/old2 已空闲过期
 
 	// 表满时应先回收 idle，再放行新 key
 	if !kl.Allow("fresh") {
@@ -158,12 +165,18 @@ func TestTokenBucket_RetryAfter(t *testing.T) {
 // TestKeyedLimiter_Create_GuardedAndAtomic 钉住 #33：Create 护栏内原子登记——
 // 表满先回收空闲（与 Allow 同一 sweep-on-pressure）、仍满拒绝并计 OverCapHits、
 // 已存在 key 不覆盖、nil limiter 拒绝、Replace 热更不受护栏影响。
+// TestKeyedLimiter_Create_GuardedAndAtomic 钉住 #33：Create 护栏内原子登记——
+// 表满先回收空闲（与 Allow 同一 sweep-on-pressure）、仍满拒绝并计 OverCapHits、
+// 已存在 key 不覆盖、nil limiter 拒绝、Replace 热更不受护栏影响。
+// 空闲判定走注入时钟（#341 口径），sweep 由登记路径同步触发——无 sleep。
 func TestKeyedLimiter_Create_GuardedAndAtomic(t *testing.T) {
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	kl := NewKeyedLimiterOf[string](func() Limiter {
 		return NewTokenBucket(10, 10)
 	},
 		WithMaxEntries[string](2),
-		WithIdleTTL[string](20*time.Millisecond),
+		WithIdleTTL[string](time.Minute),
+		WithClock[string](clock.Now),
 	)
 	defer kl.Close(context.Background())
 
@@ -186,7 +199,7 @@ func TestKeyedLimiter_Create_GuardedAndAtomic(t *testing.T) {
 	if !kl.Create("b", NewTokenBucket(5, 5)) {
 		t.Fatal("create b should succeed")
 	}
-	time.Sleep(50 * time.Millisecond) // a、b 均超 idle TTL
+	clock.Advance(2 * time.Minute) // a、b 均超 idle TTL
 	if !kl.Create("c", NewTokenBucket(5, 5)) {
 		t.Fatal("create c should reclaim idle entries and succeed")
 	}
@@ -199,8 +212,8 @@ func TestKeyedLimiter_Create_GuardedAndAtomic(t *testing.T) {
 	if kl.Create("e", NewTokenBucket(5, 5)) {
 		t.Fatal("create e should fail when table is full with fresh entries")
 	}
-	time.Sleep(50 * time.Millisecond) // c、d 均老化
-	_ = kl.Allow("c")                 // 刷新 c 的 lastSeen（fresh），d 保持空闲
+	clock.Advance(2 * time.Minute) // c、d 均老化
+	kl.Allow("c")                  // 刷新 c 的 lastSeen（fresh），d 保持空闲
 	if !kl.Create("f", NewTokenBucket(5, 5)) {
 		t.Fatal("create f should reclaim idle d and succeed")
 	}

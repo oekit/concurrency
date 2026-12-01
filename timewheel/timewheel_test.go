@@ -3,7 +3,6 @@ package timewheel
 import (
 	"context"
 	"math"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -382,17 +381,12 @@ func execQueue() (chan func(), func(task func())) {
 	return ch, func(task func()) { ch <- task }
 }
 
-// waitFor 以 deadline 轮询断言异步执行结果（执行器并行态没有同步屏障可用）。
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("timeout waiting for: %s", what)
+// executedCh 等任务完成的事件通道（缓冲 1，任务闭包 close 发信号）：
+// 执行器并行态的完成观测改走事件驱动 + select 超时兜底（只允许出现在失败
+// 路径），不再轮询猜调度时序。
+func executedCh() (chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	return ch, func() { ch <- struct{}{} }
 }
 
 // TestTimingWheel_ExecutorDispatchesOutOfLoop 慢任务不再阻塞事件循环（#274）：
@@ -407,8 +401,8 @@ func TestTimingWheel_ExecutorDispatchesOutOfLoop(t *testing.T) {
 	t.Cleanup(func() { _ = tw.Close(context.Background()) })
 
 	gate := make(chan struct{})
-	var ran atomic.Bool
-	tw.SetTimer("slow", func() { <-gate; ran.Store(true) }, 10*time.Millisecond)
+	executed, done := executedCh()
+	tw.SetTimer("slow", func() { <-gate; done() }, 10*time.Millisecond)
 	barrier(tw)
 
 	tk.fire()
@@ -425,7 +419,11 @@ func TestTimingWheel_ExecutorDispatchesOutOfLoop(t *testing.T) {
 		t.Fatal("执行器未收到交付的任务")
 	}
 	gate <- struct{}{}
-	waitFor(t, "slow task executed", ran.Load)
+	select {
+	case <-executed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for: slow task executed")
+	}
 	if len(execCh) != 0 {
 		t.Fatalf("任务被重复交付：执行器队列残留 %d 项", len(execCh))
 	}
@@ -494,14 +492,15 @@ func TestTimingWheel_ExecutorPanicIsolated(t *testing.T) {
 		task := <-execCh
 		go task() // 裸 go：panic 若未被 RunSafe 收编将打死测试进程
 	}
-	waitFor(t, "fine task after panic", func() bool {
-		select {
-		case v := <-fired:
-			return v == "fine"
-		default:
-			return false
+	// fine 任务完成走事件驱动（fired 缓冲通道），超时兜底只在失败路径
+	select {
+	case v := <-fired:
+		if v != "fine" {
+			t.Fatalf("expected fine, got %v", v)
 		}
-	})
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for: fine task after panic")
+	}
 }
 
 // TestTimingWheel_ExecutorGoPool 复用仓内 worker 池（#274 建议的 gopool 接线）：
@@ -516,13 +515,20 @@ func TestTimingWheel_ExecutorGoPool(t *testing.T) {
 		WithWheelTaskExecutor(pool.Go))
 	t.Cleanup(func() { _ = tw.Close(context.Background()) })
 
-	var ran atomic.Int64
-	tw.SetTimer("p1", func() { ran.Add(1) }, 10*time.Millisecond)
-	tw.SetTimer("p2", func() { ran.Add(1) }, 10*time.Millisecond)
+	executed, done := executedCh()
+	tw.SetTimer("p1", func() { done() }, 10*time.Millisecond)
+	tw.SetTimer("p2", func() { done() }, 10*time.Millisecond)
 	barrier(tw)
 	tk.fire()
 	barrier(tw)
-	waitFor(t, "gopool-executed tasks", func() bool { return ran.Load() == 2 })
+	// 池化执行的两个任务完成走事件驱动，超时兜底只在失败路径
+	for range 2 {
+		select {
+		case <-executed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout waiting for: gopool-executed tasks")
+		}
+	}
 	if tw.HasTimer("p1") || tw.HasTimer("p2") {
 		t.Fatal("到期任务应从轮上摘除")
 	}

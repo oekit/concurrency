@@ -59,20 +59,30 @@ func TestKeyedLimiterClock_SweepOnPressure(t *testing.T) {
 
 // TestKeyedLimiterClock_BackgroundCleanup 后台清扫路径的确定性空闲回收：
 // 判定走注入时钟（Clock 推进即过期），清扫节奏仍走真实 ticker（cleanupInterval
-// 只定节奏）⇒ 轮询等一轮真实 tick，过期判定本身是假时钟确定的。
+// 只定节奏）。等待用回收回调事件驱动（WithEvictCallback 发信号 + select 超时
+// 兜底在失败路径），过期判定本身是假时钟确定的。
 func TestKeyedLimiterClock_BackgroundCleanup(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
+	evicted := make(chan string, 4)
 	kl := NewKeyedLimiterOf[string](func() Limiter { return NewSlidingWindow(time.Minute, 10) },
 		// ttl=2ms ⇒ 清扫节奏 ttl/2=1ms（真实 ticker 够快，测试不等长间隔）
 		WithIdleTTL[string](2*time.Millisecond),
-		WithClock[string](clock.Now))
+		WithClock[string](clock.Now),
+		WithEvictCallback[string](func(key string, _ time.Duration) { evicted <- key }))
 	defer kl.Close(context.Background())
 
 	if kl.Get("k1") == nil {
 		t.Fatal("k1 登记应成功")
 	}
 	clock.Advance(time.Second) // 假时钟越过 IdleTTL：条目已空闲过期
-	waitFor(t, 3*time.Second, func() bool { return kl.Len() == 0 })
+	select {
+	case key := <-evicted:
+		if key != "k1" {
+			t.Fatalf("evicted key=%s, want k1", key)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台清扫未在超时内回收空闲条目")
+	}
 	if n := kl.Evictions(); n != 1 {
 		t.Fatalf("Evictions()=%d, want 1", n)
 	}

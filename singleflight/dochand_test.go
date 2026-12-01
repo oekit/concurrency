@@ -3,6 +3,7 @@ package singleflight
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,14 +12,16 @@ import (
 func TestDoChan_SharedResult(t *testing.T) {
 	f := New[string]()
 	started := make(chan struct{})
+	release := make(chan struct{})
 	fn := func(ctx context.Context) (string, error) {
 		close(started)
-		time.Sleep(30 * time.Millisecond)
+		<-release // leader 挂起：主 goroutine 同步登记 ch2 为 waiter 后才放行
 		return "v", nil
 	}
 	ch1 := f.DoChan(context.Background(), "k", fn)
 	<-started
-	ch2 := f.DoChan(context.Background(), "k", fn)
+	ch2 := f.DoChan(context.Background(), "k", fn) // leader 在飞 ⇒ 本调用同步登记为 waiter
+	close(release)
 	r1, r2 := <-ch1, <-ch2
 	if r1.Val != "v" || r2.Val != "v" {
 		t.Fatalf("r1=%+v r2=%+v", r1, r2)
@@ -32,13 +35,15 @@ func TestDoChan_WaiterCtxExit(t *testing.T) {
 	f := New[int]()
 	block := make(chan struct{})
 	defer close(block)
+	started := make(chan struct{})
 	go func() {
 		_, _ = f.Do(context.Background(), "k", func(ctx context.Context) (int, error) {
+			close(started) // fn 在 call 条目登记后才执行：<-started 即登记完成的确定性证据
 			<-block
 			return 1, nil
 		})
 	}()
-	time.Sleep(20 * time.Millisecond)
+	<-started
 
 	wctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
@@ -54,15 +59,17 @@ func TestDoChan_WaiterCtxExit(t *testing.T) {
 func TestDoChan_LeaderImmuneWithWithoutCancel(t *testing.T) {
 	f := New[string]()
 	callCtx, cancel := context.WithCancel(context.Background())
+	release := make(chan struct{})
 	res := f.DoChan(context.WithoutCancel(callCtx), "k", func(ctx context.Context) (string, error) {
 		select {
-		case <-time.After(80 * time.Millisecond):
+		case <-release:
 			return "done", nil
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
 	})
-	cancel()
+	cancel() // 调用方取消：WithoutCancel 包裹的 leader fn 不得感知
+	close(release)
 	r := <-res
 	if r.Err != nil || r.Val != "done" {
 		t.Fatalf("leader should be immune, got %+v", r)
@@ -81,6 +88,8 @@ func TestDoChan_LeaderImmuneWithWithoutCancel(t *testing.T) {
 //
 // ⇒ 两次 fn **并发**跑（下游请求翻倍 / 缓存回源击穿 / 非幂等写重复执行），
 // 且没有任何报错——Result.Shared 还会把复用结果标成 Shared=true，调用方更难察觉。
+//
+// 时序全走 hook 通道与直读 waiters（forget_test.go 同款）：无 sleep 猜时序。
 func TestDoChan_Forget_DoesNotDeleteNewerCall(t *testing.T) {
 	f := New[int]()
 
@@ -113,20 +122,24 @@ func TestDoChan_Forget_DoesNotDeleteNewerCall(t *testing.T) {
 
 	// G1 结束：它的收尾**不得**删掉还在飞行中的 c2。
 	close(releaseFirst)
-	time.Sleep(50 * time.Millisecond)
 	<-ch1 // G1 的结果已交付 ⇒ 其收尾（清理）必然已完成
 
 	// G3 到达：c2 仍在飞行中 ⇒ 应**加入**它，而不是另起一次 fn。
+	// （若 G1 的收尾误删了 c2，G3 会另起一次 fn 并**立即**返回。）
 	ch3 := f.DoChan(context.Background(), "k", func(ctx context.Context) (int, error) {
 		calls.Add(1)
 		return 3, nil
 	})
-	// G3 应**加入**仍在飞行中的 c2 ⇒ 它会等到 c2 结束才返回。
-	// （若 G1 的收尾误删了 c2，G3 会另起一次 fn 并**立即**返回。）
-	select {
-	case <-ch3:
-		t.Fatal("G3 立即返回了：它没有加入仍在飞行中的 c2（G1 的收尾误删了 c2）")
-	case <-time.After(200 * time.Millisecond):
+	// G3 已确定性注册为 c2 的 waiter（直读 waiters）；若 fn 被第三次调用，
+	// 负断言立即判红——无时间窗猜运气。
+	for {
+		if got := calls.Load(); got > 2 {
+			t.Fatalf("fn 已被第 %d 次调用：G3 未加入仍在飞行中的 c2（G1 的收尾误删了 c2）", got)
+		}
+		if v, ok := f.calls.Load("k"); ok && v.(*call[int]).waiters.Load() >= 1 {
+			break
+		}
+		runtime.Gosched()
 	}
 
 	if got := calls.Load(); got != 2 {

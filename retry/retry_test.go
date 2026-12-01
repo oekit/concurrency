@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -61,14 +60,21 @@ func TestDoReturnsLastErrorAfterExhausted(t *testing.T) {
 	}
 }
 
+// TestDoContextCanceledDuringBackoff 取消感知确定性化：fn 首次调用即发信号，
+// 取消方收到信号后才落 cancel——取消必然落在 1s 退避窗口内，不靠 sleep 猜时序。
 func TestDoContextCanceledDuringBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{})
 	go func() {
-		time.Sleep(5 * time.Millisecond)
+		<-entered // fn 已进入第 1 次调用 ⇒ Do 随即进入 1s 退避等待
 		cancel()
 	}()
 	start := time.Now()
 	err := Do(ctx, Config{Attempts: 3, Delay: time.Second}, func(attempt int) error {
+		if attempt == 1 {
+			close(entered) // 仅首次关闭：取消必然早于任何退避定时器到期
+		}
 		return errors.New("busy")
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -395,14 +401,21 @@ func TestDoValueDelayHintTakesPrecedence(t *testing.T) {
 	}
 }
 
+// TestDoValueContextCanceledDuringBackoff 取消感知确定性化（同 TestDoContextCanceledDuringBackoff）：
+// fn 首次调用发信号，取消方收到信号后落 cancel——取消必然落在 200ms 退避窗口内。
 func TestDoValueContextCanceledDuringBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{})
 	go func() {
-		time.Sleep(20 * time.Millisecond)
+		<-entered // fn 已进入第 1 次调用 ⇒ DoValue 随即进入 200ms 退避等待
 		cancel()
 	}()
 	got, err := DoValue(ctx, Config{Attempts: 5, Delay: 200 * time.Millisecond},
 		func(attempt int) (string, error) {
+			if attempt == 1 {
+				close(entered) // 仅首次关闭：取消必然早于任何退避定时器到期
+			}
 			return "", errors.New("busy")
 		})
 	if !errors.Is(err, context.Canceled) {
@@ -690,18 +703,20 @@ func TestDo_WaitsAlignWithBackoff(t *testing.T) {
 
 // TestDoValue_UnboundedStopsOnContextCancel 钉住「ctx 取消即停」：无界重试
 // 在退避等待中感知取消，立即返回 ctx.Err()，不再继续调用 fn。
+// 取消确定性化：fn 第 3 次调用内落 cancel（单 goroutine，无需 atomic）——
+// 其后的退避等待必须感知取消，调用次数恰好钉在 3。
 func TestDoValue_UnboundedStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	var calls int32
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
+	defer cancel()
+	calls := 0
 	start := time.Now()
 	_, err := DoValue(ctx, Config{Attempts: UnboundedAttempts, Delay: 20 * time.Millisecond,
 		MaxDelay: 50 * time.Millisecond, Exponential: true},
 		func(attempt int) (string, error) {
-			atomic.AddInt32(&calls, 1)
+			calls++
+			if calls == 3 {
+				cancel() // 第 3 次失败后落取消：其后的退避等待必须感知并停止
+			}
 			return "", errors.New("busy")
 		})
 	if !errors.Is(err, context.Canceled) {
@@ -710,40 +725,32 @@ func TestDoValue_UnboundedStopsOnContextCancel(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("取消后未及时返回：%v", elapsed)
 	}
-	if n := atomic.LoadInt32(&calls); n < 2 || n > 10 {
-		t.Fatalf("无界重试应持续到取消为止，调用次数异常：%d", n)
+	if calls != 3 {
+		t.Fatalf("无界重试应持续到取消为止且取消后不得再调用 fn，calls=%d, want 3", calls)
 	}
 }
 
 // TestDoValue_UnboundedZeroDelayStopsOnContextCancel 钉住 Delay=0 忙等路径：
 // 无退避等待也必须感知取消，否则无界重试在 ctx 取消后永远空转。
+// 取消确定性化：fn 第 2 次调用内落 cancel——循环的下一轮 ctx 检查必须收口，
+// 调用次数恰好钉在 2（主 goroutine 直跑，无 goroutine/超时兜底需求）。
 func TestDoValue_UnboundedZeroDelayStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-	var calls int32
-	done := make(chan error, 1)
-	go func() {
-		_, err := DoValue(ctx, Config{Attempts: UnboundedAttempts}, // Delay=0：无退避忙等
-			func(attempt int) (int, error) {
-				atomic.AddInt32(&calls, 1)
-				return 0, errors.New("busy")
-			})
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("期望 context.Canceled，实际 %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("无界忙等未感知 ctx 取消（Delay=0 路径空转）")
+	calls := 0
+	_, err := DoValue(ctx, Config{Attempts: UnboundedAttempts}, // Delay=0：无退避忙等
+		func(attempt int) (int, error) {
+			calls++
+			if calls == 2 {
+				cancel() // 忙等路径必须逐轮感知取消，不得空转
+			}
+			return 0, errors.New("busy")
+		})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("期望 context.Canceled，实际 %v", err)
 	}
-	if n := atomic.LoadInt32(&calls); n < 2 {
-		t.Fatalf("取消前应已有多次调用，实际 %d", n)
+	if calls != 2 {
+		t.Fatalf("取消后应立即停止忙等，calls=%d, want 2", calls)
 	}
 }
 
@@ -791,21 +798,24 @@ func TestAttemptsBoundedSemanticsUnchanged(t *testing.T) {
 	}
 }
 
-// TestWait_CancelPrompt #272 回归：等待原语 NewTimer+Stop——ctx 提前取消
-// 即时返回 ctx.Err()（不再依赖 select 的「恰好在等」路径），且 timer 立即
-// Stop 释放；正常路径等满 d 返回 nil。
+// TestWait_CancelPrompt #272 回归：等待原语 NewTimer+Stop——取消即时返回
+// ctx.Err()，且 timer 立即 Stop 释放；正常路径等满 d 返回 nil。
+// 确定性化：Wait 跑在独立 goroutine，主 goroutine 同步落 cancel——无论取消
+// 落在 Wait 进入 select 之前还是等待之中，都必须即时回 Canceled；
+// 「即时」由 select 超时兜底（只允许出现在失败路径），不靠 sleep 猜时序。
 func TestWait_CancelPrompt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		cancel()
-	}()
-	start := time.Now()
-	if err := Wait(ctx, 10*time.Second); !errors.Is(err, context.Canceled) {
-		t.Fatalf("取消路径应返回 context.Canceled，got %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("取消应即时返回（耗时 %v）", elapsed)
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- Wait(ctx, 10*time.Second) }()
+	cancel()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("取消路径应返回 context.Canceled，got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消应即时返回（NewTimer+Stop 原语失效）")
 	}
 	if err := Wait(context.Background(), time.Millisecond); err != nil {
 		t.Fatalf("正常路径不应有错，got %v", err)
