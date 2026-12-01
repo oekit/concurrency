@@ -61,7 +61,11 @@ type Config struct {
 	JitterRatio float64
 	// DelayHint 从本次错误提取服务端退避建议（如 429/503 的 Retry-After）；
 	// ok=true 时建议值取代计算退避，仍受 MaxDelay 封顶（避免服务端小时级建议
-	// 把调用方钉死）；ok=false 或 nil 走计算退避。
+	// 把调用方钉死），且**不叠加客户端抖动**——建议是服务端对本次限流窗口的
+	// 直接指令，客户端抖动会把它变成 [d, d*(1+ratio)) 的随机档，打乱服务端
+	// 的窗口调度（2026-12-01 弹性族审计条目 3 裁决：矩阵 DelayHint 契约
+	// =「建议覆盖 + MaxDelay 封顶 + 不叠抖动」三段，与 httpx 同口径；
+	// httpx/nns-endpoint 的对照差异见各自 godoc）；ok=false 或 nil 走计算退避。
 	// 「仅限流失败采信建议」等门控放在实现里（配合 retry/httpx 的
 	// RetryAfterHint 一行接入）。
 	DelayHint func(err error) (d time.Duration, ok bool)
@@ -327,16 +331,17 @@ func jitterCeiling(delay time.Duration, cfg Config) time.Duration {
 // backoff Do 实跑口径：计算退避（见 computedDelay）→ DelayHint 建议覆盖 →
 // MaxDelay 封顶 → 抖动（JitterRatio 比例抖动优先，否则固定 Jitter）。
 func backoff(cfg Config, attempt int, err error) time.Duration {
-	delay := computedDelay(cfg, attempt)
-
-	// 服务端退避建议覆盖计算退避（负值视为无效走计算值）
+	// 服务端退避建议覆盖计算退避（负值视为无效走计算值）。建议命中时
+	// 直接封顶返回——**跳过抖动段**（Config.DelayHint 契约：服务端指令
+	// 不叠客户端随机档；此前的「建议值再叠抖动」与 httpx 的「建议不叠」
+	// 互斥，2026-12-01 弹性族审计条目 3 裁决采 httpx 语义）。
 	if cfg.DelayHint != nil {
 		if d, ok := cfg.DelayHint(err); ok && d >= 0 {
-			delay = d
+			return capDelay(d, cfg.MaxDelay)
 		}
 	}
 
-	delay = capDelay(delay, cfg.MaxDelay)
+	delay := capDelay(computedDelay(cfg, attempt), cfg.MaxDelay)
 
 	// 抖动：比例抖动（单边向上 [d, d*(1+ratio))）优先于固定 Jitter
 	//
