@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // 结构化钩子（#376）测试：WithBreakerLabels 的标签随 StateChangeEvent /
@@ -49,8 +51,7 @@ func (r *eventRecorder) rejectSnapshot() []RejectEvent {
 // labels 在选项应用时快照（调用方后续改入参不影响事件）；旧钩子与结构化钩子
 // 并存且各触发一次。
 func TestStateChangeEvent_LabelsAndCoexistence(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &eventRecorder{}
 	legacy := &stateChangeRecorder{}
 	labels := map[string]string{"channel_type": "sms", "tenant": "t1"}
@@ -102,8 +103,7 @@ func TestStateChangeEvent_LabelsAndCoexistence(t *testing.T) {
 // open 态常规拒绝为 RejectReasonOpen，half-open 挂起探测期间为
 // RejectReasonHalfOpen；Detail 与旧回调 reason 同口径；两个钩子并存。
 func TestRejectEvent_ReasonAndCoexistence(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &eventRecorder{}
 	var legacy []string
 	var legacyMu sync.Mutex

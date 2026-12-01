@@ -7,31 +7,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // testInterval 单桶时间宽度；测试用假时钟推进，不真实 sleep。
 const testInterval = 250 * time.Millisecond
 
-// fakeClock 可手动推进的假时钟（原子计数，供并发测试安全读写）。
-type fakeClock struct {
-	nanos atomic.Int64
-}
-
-func (c *fakeClock) Now() time.Time {
-	return time.Unix(0, c.nanos.Load())
-}
-
-func (c *fakeClock) Advance(d time.Duration) {
-	c.nanos.Add(int64(d))
-}
-
-// Set 直接把时钟设到指定时刻（用于给定非零量级的起点）。
-func (c *fakeClock) Set(t time.Time) {
-	c.nanos.Store(t.UnixNano())
-}
-
 // newTestGoogleBreaker 按缺省参数（40×250ms、探测时限 1m）构造注入假时钟的熔断核心。
-func newTestGoogleBreaker(clock *fakeClock) *googleBreaker {
+func newTestGoogleBreaker(clock *clocktest.FakeClock) *googleBreaker {
 	return newGoogleBreaker("google-breaker-test", breakerConfig{
 		windowSize:     DefaultBuckets,
 		windowInterval: testInterval,
@@ -54,7 +38,7 @@ func sumBucket(b *googleBreaker) (total, failure int64) {
 // （w ≥ minK=1.1，w×accepts ≥ 1.045×total > total-protection），与桶内布局无关，
 // 断言完全确定：任何调用都不应被拒绝。
 func TestGoogleBreaker_LowFailureAllPass(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 	boom := errors.New("boom")
 
@@ -82,7 +66,7 @@ func TestGoogleBreaker_LowFailureAllPass(t *testing.T) {
 // TestGoogleBreaker_HighFailureDrops 全失败 + 冻结时钟（禁用强制探活）：
 // dropRatio 随 total 单调升向 1，必然出现拒绝且后段绝大多数被拒（统计断言、裕量充足）。
 func TestGoogleBreaker_HighFailureDrops(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 	boom := errors.New("boom")
 
@@ -131,10 +115,9 @@ func TestGoogleBreaker_HighFailureDrops(t *testing.T) {
 // 距上次放行超过 forcePass 时恰好放行一次，同刻后续请求全部拒绝（#25 起
 // open 态唯一放行通道 = forcePass + 冷却期满的半开探测，行为全确定）。
 func TestGoogleBreaker_ForcePass(t *testing.T) {
-	clock := &fakeClock{}
 	// lastPass 语义为“clock 的 UnixNano > 0 才有效”（上游 AtomicDuration 零值同语义），
 	// 假时钟须从真实量级的时刻起步，不能停在 epoch 0
-	clock.Set(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 	boom := errors.New("boom")
 
@@ -176,7 +159,7 @@ func TestGoogleBreaker_ForcePass(t *testing.T) {
 
 // TestGoogleBreaker_PanicMarksFailureAndRepanics panic 记一次失败样本后原样 re-panic。
 func TestGoogleBreaker_PanicMarksFailureAndRepanics(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 
 	func() {
@@ -197,7 +180,7 @@ func TestGoogleBreaker_PanicMarksFailureAndRepanics(t *testing.T) {
 
 // TestGoogleBreaker_PromiseMarking Allow 放行的 Promise 由调用方回填 Pass/Fail。
 func TestGoogleBreaker_PromiseMarking(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 
 	p, err := b.allow()
@@ -228,8 +211,7 @@ func TestGoogleBreaker_PromiseMarking(t *testing.T) {
 // 不再恢复流量（#25）：旧版在此全量放行导致「状态 open 而流量照旧」；新版
 // 熔断期流量收敛到探测级——拒绝、状态保持 open，恢复只由 forcePass 与探测驱动。
 func TestGoogleBreaker_WindowExpiryNoTrafficResume(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 	boom := errors.New("boom")
 
@@ -278,8 +260,7 @@ func TestGoogleBreaker_WindowExpiryNoTrafficResume(t *testing.T) {
 // 屏障同时放行 N 路；「恰一次」由 CAS 的线性化点保证，对任意交错成立。假时钟
 // 起点取真实量级（lastPass 语义为 UnixNano > 0 才有效，对齐 TestGoogleBreaker_ForcePass）。
 func TestGoogleBreaker_ForcePassConcurrentExactlyOne(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 
 	// 白盒置 open 态：openSince=now（冷却未满，半开探测通道关闭），lastPass 距今
@@ -340,8 +321,7 @@ func TestGoogleBreaker_ForcePassConcurrentExactlyOne(t *testing.T) {
 //     300 轮全单赢的概率 ≈0.05%（稳定复现红）；修复后「恰一」由 CAS
 //     线性化点给出数学保证，对任意交错成立（确定性绿）。
 func TestGoogleBreaker_ForcePassGrantRacesExactlyOne(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 	now := clock.Now().UnixNano()
 
@@ -396,7 +376,7 @@ func TestGoogleBreaker_ForcePassGrantRacesExactlyOne(t *testing.T) {
 // 白做一次全窗 Reduce。本用例钉住重构后的行为等价面：open 态在冻结时钟下
 // forcePass/半开探测均不可达，判定恒拒绝、样本照常落桶、状态不迁移。
 func TestGoogleBreaker_OpenStateRejectionFastPath(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newTestGoogleBreaker(clock)
 	boom := errors.New("boom")
 
@@ -439,7 +419,7 @@ func TestGoogleBreaker_OpenStateRejectionFastPath(t *testing.T) {
 // BenchmarkAllowGen_Closed closed 态放行路径：每笔做一次全窗聚合（速率型触发
 // 判定的输入，#273 起仅 closed 态承担）。
 func BenchmarkAllowGen_Closed(b *testing.B) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	gb := newGoogleBreaker("google-breaker-bench", breakerConfig{
 		windowSize:     DefaultBuckets,
 		windowInterval: testInterval,
@@ -459,7 +439,7 @@ func BenchmarkAllowGen_Closed(b *testing.B) {
 // BenchmarkAllowGen_OpenRejected open 态拒绝热路径（#273 的收益面）：修复前
 // 每笔拒绝与 closed 放行同价（全窗聚合白做），修复后为纯状态机判定。
 func BenchmarkAllowGen_OpenRejected(b *testing.B) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	gb := newGoogleBreaker("google-breaker-bench", breakerConfig{
 		windowSize:     DefaultBuckets,
 		windowInterval: testInterval,

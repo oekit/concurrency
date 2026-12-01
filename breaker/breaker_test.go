@@ -7,11 +7,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // newSmallClockBreaker 构造 10 桶 × 10ms 小窗口 + 假时钟的熔断器，
 // 便于用少量调用快速打满统计。
-func newSmallClockBreaker(clock *fakeClock, opts ...BreakerOption) *circuitBreaker {
+func newSmallClockBreaker(clock *clocktest.FakeClock, opts ...BreakerOption) *circuitBreaker {
 	all := append([]BreakerOption{
 		WithBreakerWindow(10, 10*time.Millisecond),
 		WithBreakerClock(clock.Now),
@@ -80,8 +82,7 @@ func TestBreakerOption_Validation(t *testing.T) {
 // TestBreaker_WithBreakerWindow 小窗口快速打满触发熔断；跨过整窗不恢复流量（#25），
 // 冷却期满探测成功后才恢复放行——窗口滚动与状态机恢复一并覆盖。
 func TestBreaker_WithBreakerWindow(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newSmallClockBreaker(clock)
 	openBreaker(t, b)
 
@@ -117,7 +118,7 @@ func TestBreaker_WithBreakerWindow(t *testing.T) {
 }
 
 func TestBreaker_CtxDone(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newSmallClockBreaker(clock)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -145,7 +146,7 @@ func TestBreaker_CtxDone(t *testing.T) {
 
 // TestBreaker_DoWithAcceptable acceptable 判定为成功的错误不计失败。
 func TestBreaker_DoWithAcceptable(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newSmallClockBreaker(clock)
 	bizErr := errors.New("biz not found")
 	acceptable := func(err error) bool { return errors.Is(err, bizErr) }
@@ -165,7 +166,7 @@ func TestBreaker_DoWithAcceptable(t *testing.T) {
 
 // TestBreaker_DoWithFallback fallback 仅在熔断拒绝时触发；业务错误不经 fallback。
 func TestBreaker_DoWithFallback(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 
 	// 健康熔断器返回业务错误：原样透传，不走 fallback
 	healthy := newSmallClockBreaker(clock)
@@ -208,7 +209,7 @@ func TestBreaker_DoWithFallback(t *testing.T) {
 
 // TestBreaker_RejectHandler 拒绝回调携带熔断器名与最近失败原因，缺省 no-op。
 func TestBreaker_RejectHandler(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	var mu sync.Mutex
 	var gotName, gotReason string
 	calls := 0
@@ -256,7 +257,7 @@ func TestBreaker_RejectHandler(t *testing.T) {
 
 // TestBreaker_PanicRepanics execute panic 记失败样本后原样 re-panic。
 func TestBreaker_PanicRepanics(t *testing.T) {
-	clock := &fakeClock{}
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	b := newSmallClockBreaker(clock)
 
 	func() {

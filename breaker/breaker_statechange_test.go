@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/oekit/pkg/timex/clocktest"
 )
 
 // 状态迁移观测钩子（#351）测试：closed→open（速率型/计数型触发）、
@@ -56,8 +58,7 @@ func assertStateChanges(t *testing.T, got, want []stateChangeEvent) {
 // TestStateChangeHandler_ConsecutiveTripExactlyOnce 计数型触发恰好一次
 // closed→open；拒绝回调按「每次被拒」增长，两个钩子语义不混用。
 func TestStateChangeHandler_ConsecutiveTripExactlyOnce(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	var rejects atomic.Int64
 	b := newProbeTestBreaker(clock, time.Minute,
@@ -97,8 +98,7 @@ func TestStateChangeHandler_ConsecutiveTripExactlyOnce(t *testing.T) {
 // TestStateChangeHandler_RateTripExactlyOnce 速率型触发同样恰好一次 closed→open，
 // 触发后的持续拒绝不重复上报。
 func TestStateChangeHandler_RateTripExactlyOnce(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute, WithBreakerStateChangeHandler(rec.record))
 
@@ -121,8 +121,7 @@ func TestStateChangeHandler_RateTripExactlyOnce(t *testing.T) {
 // closed→open（触发）→ open→half-open（探测）→ half-open→closed（恢复）
 // → closed→open（再次触发）→ open→half-open → half-open→open（探测失败重开）。
 func TestStateChangeHandler_HalfOpenRoundTrip(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(2),
@@ -171,8 +170,7 @@ func TestStateChangeHandler_HalfOpenRoundTrip(t *testing.T) {
 // TestStateChangeHandler_ParallelFailureTripOnce 并行 N 次失败只报一次迁移：
 // 多个请求同时在 closed 态放行并失败，首个回报触发后其余回报不得重复上报。
 func TestStateChangeHandler_ParallelFailureTripOnce(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
@@ -205,8 +203,7 @@ func TestStateChangeHandler_ParallelFailureTripOnce(t *testing.T) {
 // TestStateChangeHandler_AbandonSilent AbandonGen 显式放弃探测只腾出探测位，
 // 不产生 half-open→open 迁移事件；被放弃探测的迟到回报也不得驱动迁移。
 func TestStateChangeHandler_AbandonSilent(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
@@ -253,8 +250,7 @@ func TestStateChangeHandler_AbandonSilent(t *testing.T) {
 // TestStateChangeHandler_ProbeTimeoutReclaimSilent 探测失联超时回收是内部清理：
 // 半开 → open 不产生迁移事件（随后补放的新探测照常上报 open→half-open）。
 func TestStateChangeHandler_ProbeTimeoutReclaimSilent(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
@@ -296,8 +292,7 @@ func TestStateChangeHandler_ProbeTimeoutReclaimSilent(t *testing.T) {
 // TestStateChangeHandler_CtxCancelSilent ctx 取消不消耗统计、不产生迁移回调：
 // 取消 ctx 的放行与探测失败回报都被 ctx 门挡下；随后正常的探测成功仍照常上报。
 func TestStateChangeHandler_CtxCancelSilent(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
@@ -351,8 +346,7 @@ func TestStateChangeHandler_CtxCancelSilent(t *testing.T) {
 // TestStateChangeHandler_NoTransitionNoEvent 未发生迁移（正常成功、未达阈值的
 // 失败、拒绝放行）不触发回调；nil handler 等价缺省 no-op。
 func TestStateChangeHandler_NoTransitionNoEvent(t *testing.T) {
-	clock := &fakeClock{}
-	clock.Set(stateTestStart)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(3),
