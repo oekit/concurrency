@@ -39,15 +39,19 @@ func TestSupervise_RestartAfterPanic(t *testing.T) {
 func TestSupervise_ErrorRestartThenCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var rounds atomic.Int64
+	// 等「第 3 轮失败发生」：计数闭包 + channel 信号（事件驱动，超时只在失败路径）
+	thirdRound := make(chan struct{})
 	sup := Supervise(ctx, func(ctx context.Context) error {
-		rounds.Add(1)
+		if rounds.Add(1) == 3 {
+			close(thirdRound) // 恰好触发一次（轮数单调）
+		}
 		return errors.New("恒败")
 	}, WithRestartBackoff(2*time.Millisecond, time.Millisecond))
 
-	// 等 3 轮失败后再取消（轮询 Rounds，事件驱动上限兜底）
-	deadline := time.Now().Add(2 * time.Second)
-	for sup.Rounds() < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-thirdRound:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("3 轮失败未在 2s 内发生（已跑 %d 轮）", sup.Rounds())
 	}
 	cancel()
 
@@ -133,7 +137,12 @@ func TestSupervise_CancelledBeforeStart(t *testing.T) {
 func TestSupervise_HookPanicDoesNotKillSupervision(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var rounds atomic.Int64
+	thirdRound := make(chan struct{})
 	sup := Supervise(ctx, func(ctx context.Context) error {
+		if rounds.Add(1) == 3 {
+			close(thirdRound) // 等「第 3 轮发生」：计数闭包 + 信号，事件驱动
+		}
 		return errors.New("boom")
 	}, WithRestartBackoff(time.Millisecond, 0),
 		WithOnRestart(func(restarts int64, cause error, wait time.Duration) {
@@ -141,9 +150,11 @@ func TestSupervise_HookPanicDoesNotKillSupervision(t *testing.T) {
 		}))
 
 	// 恒败 + 不限连续失败：只要钩子 panic 不打死监督，轮数就会持续增长
-	deadline := time.Now().Add(2 * time.Second)
-	for sup.Rounds() < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	// （select + 超时兜底：超时只在失败路径）
+	select {
+	case <-thirdRound:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("3 轮未在 2s 内发生（已跑 %d 轮，钩子 panic 打死了监督？）", sup.Rounds())
 	}
 	cancel()
 	// Wait 到结束再离开：不留后台监督继续向全局 panic handler 汇报

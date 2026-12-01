@@ -41,11 +41,22 @@ func TestGoSafe_NoPanic(t *testing.T) {
 
 func TestGoSafe_PanicRecovered(t *testing.T) {
 	// panic 必须被 recover，否则整个测试进程崩溃退出。
+	// 事件驱动：recover 之后才会调 PanicHandler ⇒ 等 handler 触发即证明
+	// 「goroutine 已跑 + panic 已被收编」（旧 50ms sleep 只是赌 goroutine 已调度）
+	orig := panicHandler.Load()
+	recovered := make(chan struct{})
+	SetPanicHandler(PanicHandler(func(context.Context, any, []byte) { close(recovered) }))
+	defer func() {
+		if orig != nil {
+			SetPanicHandler(*orig)
+		}
+	}()
+
 	GoSafe(func() {
 		panic("boom")
 	})
+	waitSignal(t, recovered, "recover 后的 panic handler")
 	// 到达此行即说明进程未崩溃（recover 生效）
-	time.Sleep(50 * time.Millisecond)
 }
 
 // TestGoSafeWithErrChannel_ClosedChannel 回归测试：调用方提前关闭 channel
@@ -53,12 +64,17 @@ func TestGoSafe_PanicRecovered(t *testing.T) {
 // 直接崩溃进程；修复后必须吞掉并经 PanicHandler 记录。
 func TestGoSafeWithErrChannel_ClosedChannel(t *testing.T) {
 	orig := panicHandler.Load()
-	var logged atomic.Bool
+	// 命中 send-on-closed-channel 时发信号（buffered 1：handler 侧不阻塞不泄漏；
+	// 首个 "boom" panic 也走 handler，条件不命中不发，故不能直接 close）
+	logged := make(chan struct{}, 1)
 	h := PanicHandler(func(ctx context.Context, r any, stack []byte) {
 		// send-on-closed-channel 的 recover 值是 runtime error（#184 起
 		// handler 收原始 r，不再是 "send to error channel: ..." 拼接消息）
 		if err, ok := r.(error); ok && strings.Contains(err.Error(), "send on closed channel") {
-			logged.Store(true)
+			select {
+			case logged <- struct{}{}:
+			default:
+			}
 		}
 	})
 	SetPanicHandler(h)
@@ -77,12 +93,11 @@ func TestGoSafeWithErrChannel_ClosedChannel(t *testing.T) {
 	})
 	<-done
 
-	// 给 send 的 recover 一点时间执行
-	deadline := time.Now().Add(2 * time.Second)
-	for !logged.Load() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !logged.Load() {
+	// send 的 recover 在 fn 返回后才跑：事件驱动等 handler 命中信号，
+	// 超时只在失败路径
+	select {
+	case <-logged:
+	case <-time.After(2 * time.Second):
 		t.Error("expected send-on-closed-channel panic to be logged via PanicHandler")
 	}
 }
