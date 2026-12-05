@@ -47,4 +47,6 @@
 //	        p.Pass()
 //	    }
 //	}()
+//
+// 生命周期: Experimental
 package shedding

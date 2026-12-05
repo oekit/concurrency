@@ -88,4 +88,6 @@
 //	...
 //	gb.FailureGen(ctx, gen)           // 陈旧代回报被自动丢弃
 //	gb.AbandonGen(gen)                // 探针失联时显式放弃
+//
+// 生命周期: Stable
 package breaker

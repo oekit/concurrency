@@ -41,4 +41,6 @@
 //
 // Len（受管目标数）/ Running（循环仍在跑的目标数）/ Draining（已移除但未退出的
 // 循环数）三个非阻塞探针足够区分「集合对但没在服务」与「停机卡住」两类故障。
+//
+// 生命周期: Experimental
 package supervisor

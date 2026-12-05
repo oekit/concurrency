@@ -1,3 +1,4 @@
+// 生命周期: Stable
 package syncx
 
 import (

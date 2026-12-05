@@ -49,4 +49,6 @@
 //   - 忙时丢 tick 仅 IntervalFixed 有（fn 同步执行，不重叠）
 //   - ctx 取消拦「下一轮」，在飞轮次跑完；Wait() 返回即排水完成
 //   - Interval <= 0 时按 0 处理（忙轮询），调用方应给合理间隔
+//
+// 生命周期: Experimental
 package loop

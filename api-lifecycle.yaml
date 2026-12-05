@@ -1,0 +1,132 @@
+# concurrency API 生命周期清单
+#
+# 双面设计（口径与 pkg 的 api-lifecycle.yaml 同源，但**独立成册**）：
+# 本文件既是「声明面」（每个生产包的稳定性分级 + 定级理由，供消费方与 AI
+# 对齐），也是「可执行面」（由 matrix-tools 的门禁脚本逐条校验，违反即红）。
+#
+#   1. 清单里登记的每个包，其**包注释标记**必须与本清单的 level 一致——
+#      「文档里写了但代码里没改」的漂移在门禁处变红；
+#   2. 清单必须覆盖**全部生产包**（新增包不登记 = 门禁报「未登记」）；
+#   3. Deprecated 条目必须给 replacement（完整符号路径），且该符号
+#      必须真实存在——替代指向指到不存在的符号等于没有迁移路径。
+#
+# 为什么清单住本仓、门禁住 matrix-tools：判定逻辑放治理仓（matrix-tools），
+# 本仓只留声明面（清单 + 包注释标记 + docs/api-compat.md），消费方零依赖
+# 不受影响。这是 oekit/oekit 的 BOM 门禁同一范式：
+# 「判据脚本住在治理仓，本仓只有产物」。
+#
+# 分级判定规则（什么算 breaking，全文见 docs/api-compat.md）：
+#
+#   breaking = 改已有导出符号的签名 / 改可观测语义 / 改默认值 / 删导出符号。
+#   - Experimental：可随时改、删、拆，不承诺任何兼容；升级风险自负。
+#   - Stable：**同一 minor 线内**只允许 additive；跨 minor 需要破坏性变更时，
+#     先走降级流程（降为 Experimental + 公告）再改——**降级是承诺的兑现方式**，
+#     不是违约。
+#   - Deprecated：本身仍按 Stable 兼容，但必须给替代符号与迁移路径；
+#     删除只发生在 minor 版本边界，且 CHANGELOG 必须带 BREAKING 段。
+#
+# 字段口径：
+#   - pkg：包路径（相对仓根；嵌套包用 / 分隔）。
+#   - level：三档级别之一，必须与该包 package doc 的「// 生命周期: <级别>」标记一致。
+#   - since：**当前级别**的承诺自哪一版起生效。
+#   - reason：定级理由，每条必填——定级是一份承诺，没有理由的承诺无从复核。
+#
+# 纪律：
+#   - 新增生产包 ⇒ 本清单同步登记 + 包注释打标记；
+#   - **定级不靠拍脑袋**：逐包核「实测下游消费方 + 历史 breaking 次数」两把尺，
+#     消费方为零且无承诺的包一律 Experimental——「已上架待取货」的件先标明不
+#     承诺兼容，有下游接手时再转 Stable。
+#
+# 「实测消费方」的口径（可复算）：
+#   候选集 = 工作区里所有 git 仓（矩阵内 + 跨 org），逐仓扫 HEAD 源码里
+#   github.com/oekit/concurrency/<子包> 的 import ⇒ 包级消费面；
+#   计数单位是「消费方仓数」+「import 文件数」，两个数都写进 reason。
+
+
+version: 1
+
+packages:
+  - pkg: async
+    level: Stable
+    since: v0.44.0
+    reason: goroutine 启动面（GoSafe/GoWithContext/Spawn/RunSafeCtx 家族）——全矩阵并发原语的公共入口，PanicHandler 签名统一那轮 breaking 已完成对外公告，判据面此后冻结。实测跨仓消费方 27 个仓（128 处 import；yi-goagent-kernel 26 处、yi-argus-service 19 处、yi-goagent-runtime 10 处、oagentkit-llm 8 处、bootstrap 7 处）。
+  - pkg: async/supervisor
+    level: Experimental
+    since: v0.44.0
+    reason: 受管循环组（Supervise/WithTask）——接口面随宿主接入反馈调整，标签与 handler 组合仍在扩，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: batch
+    level: Experimental
+    since: v0.44.0
+    reason: 批量执行原语——接口面随场景扩（批大小/并发/错误聚合语义仍在长），实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: breaker
+    level: Stable
+    since: v0.44.0
+    reason: 熔断器——ErrCircuitOpen 全库规范哨兵 + 三态状态机语义已定型，#273 那轮 open 态快速拒绝修完未再动判据面。实测跨仓消费方 5 个仓（30 处 import；httpx 9 处、oagentkit-llm 9 处、nns-endpoint 8 处、yi-argus-service 3 处、bianque-git 1 处）。
+  - pkg: budget
+    level: Experimental
+    since: v0.44.0
+    reason: 预算/配额原语——BudgetOption 改名那轮 breaking（0.x minor）已完成，但接口面随宿主接入仍在调，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: fanout
+    level: Experimental
+    since: v0.44.0
+    reason: 扇出原语——Option 更名 MapOption 那轮 breaking 已完成，但错误聚合语义随场景仍在长，实测跨仓消费方 2 个仓（2 处 import；oagentkit-llm 1 处、oagentkit-mcpkit 1 处）。
+  - pkg: gopool
+    level: Experimental
+    since: v0.44.0
+    reason: goroutine 池——与 async 同族的第二形态，Close(ctx) 排空语义刚定型，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: group
+    level: Experimental
+    since: v0.44.0
+    reason: Actor 生命周期组封装——接口面随 async 家族演进，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: internal/ticker
+    level: Experimental
+    since: v0.44.0
+    reason: internal 内部件（底层 ticker 驱动）——Go 可见性规则已挡住外部引用，无对外承诺；登记只为「清单覆盖全部生产包」判据不留暗角。
+  - pkg: loop
+    level: Experimental
+    since: v0.44.0
+    reason: 周期循环（Run/RunBackground）——RunBackground 那轮语义调整（#154）已公告，但循环模式随宿主场景仍在扩，实测跨仓消费方 2 个仓（2 处 import；oagentkit-mcpkit 1 处、oagentkit-queue 1 处）。
+  - pkg: poll
+    level: Experimental
+    since: v0.44.0
+    reason: 轮询原语——interval<=0 构造期 panic 那轮 breaking 已完成，但退避/退出语义随场景仍在调，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: progress
+    level: Experimental
+    since: v0.44.0
+    reason: 有序阶段进度跟踪——阶段语义（pending→active→completed）已定型，但对外 API 面窄，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: ratelimit
+    level: Stable
+    since: v0.44.0
+    reason: 限流（Limiter 接口 + TokenBucket/SlidingWindow/KeyedLimiter/Lockout）——Wait(ctx) 接口启用那轮 breaking 已公告完成，Close(ctx) error + sync.Once 对齐那轮也已完成，判据面此后冻结。实测跨仓消费方 5 个仓（17 处 import；yi-argus-service 8 处、bianque-git 3 处、oagentkit-llm 3 处、middleware 2 处、redisx 1 处）。
+  - pkg: retry
+    level: Stable
+    since: v0.44.0
+    reason: 重试原语（退避计算 + 幂等键 + 总退避）——Config.Delay 负值 panic 那轮 breaking 已公告完成，此后判据面只做窄修复（指数退避溢出边界），语义未改。实测跨仓消费方 7 个仓（14 处 import；bianque-git 8 处、etcdx 1 处、httpx 1 处、kitex 1 处、network 1 处）。
+  - pkg: retry/httpx
+    level: Experimental
+    since: v0.44.0
+    reason: retry 的 HTTP 适配层——HTTP 语义（Retry-After 判定）与 httpx 的耦合面随 httpx 演进，实测跨仓消费方 2 个仓（4 处 import；httpx 2 处、nns-endpoint 2 处）。
+  - pkg: scanrotation
+    level: Experimental
+    since: v0.44.0
+    reason: 扫描轮转——实现面小且仍在长，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: shedding
+    level: Experimental
+    since: v0.44.0
+    reason: CPU 降载（load shedding）——平台相关实现（cpu_linux / cpu_other）语义随运行环境仍在调，实测跨仓消费方 1 个仓（2 处 import；middleware 2 处）。
+  - pkg: singleflight
+    level: Stable
+    since: v0.44.0
+    reason: singleflight 契约实现——先摘键后唤醒那轮修复（#285）已对齐 pkg 参照且此后未再动判据面，共享契约测试套件（singleflighttest）是下游实现方的验收依据。实测跨仓消费方 5 个仓（5 处 import；nns、nns-endpoint、oagentkit-mcpkit、oagentkit-tools、yi-argus-service 各 1 处）。
+  - pkg: syncx
+    level: Stable
+    since: v0.44.0
+    reason: 同步原语族（KeyedMutex/Slot/FanIn/Gate）——Slot.Panicked 字段删除那轮 breaking（v0.7.0 起由 Slot.Err 承载 *async.PanicError）已公告完成，判据面此后冻结。实测跨仓消费方 6 个仓（17 处 import；bianque-git 5 处、jumpserver-exec-git 5 处、yi-argus-service 3 处、oagentkit-llm 2 处、oagentkit-rag 1 处）。
+  - pkg: timewheel
+    level: Experimental
+    since: v0.44.0
+    reason: 时间轮——任务执行器可注入那轮（#274）已公告，但调度语义随宿主场景仍在调，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: window
+    level: Experimental
+    since: v0.44.0
+    reason: 滑动窗口计数——实现面小且仍在长，实测跨仓消费方 0 个（仓内自用为主）。

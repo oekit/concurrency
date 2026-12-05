@@ -42,4 +42,6 @@
 //	    fanout.WithOnItemError(func(i int, err error) {
 //	        markTerminal(ctx, rows[i].ID, err) // 该项失败当场落库
 //	    }))
+//
+// 生命周期: Experimental
 package fanout

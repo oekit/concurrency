@@ -16,4 +16,6 @@
 //
 // 语义要点：超限消耗不计入（内容未通过预算框）；未声明维度不限量；
 // Get 只读不删，清理由 Sweep 负责。
+//
+// 生命周期: Experimental
 package budget
