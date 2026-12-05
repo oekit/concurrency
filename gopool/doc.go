@@ -22,4 +22,6 @@
 // 本实现为独立重写（MIT，oekit/concurrency）：worker 惰性拉起、队列满回退、
 // 时钟共享的老化检查思路一致；panic 处理器与老化时钟改用 atomic 消除上游的
 // 数据竞争，并补充 Close(ctx) 排空语义（ekit 生命周期惯例）。
+//
+// 生命周期: Experimental
 package gopool

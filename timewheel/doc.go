@@ -15,4 +15,6 @@
 //	tw := timewheel.NewTimingWheel(100*time.Millisecond, 64)
 //	defer tw.Close(context.Background())
 //	tw.SetTimer("session:42", func() { expireSession(42) }, 30*time.Second)
+//
+// 生命周期: Experimental
 package timewheel

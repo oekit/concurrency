@@ -18,4 +18,6 @@
 //	r.Add(1)
 //	var sum int64
 //	r.Reduce(func(b *window.Bucket[int64]) { sum += b.Sum })
+//
+// 生命周期: Experimental
 package window

@@ -3,6 +3,8 @@
 // 注释自认「与 batch.Ticker 同形；各自独立定义避免子包耦合」）。收敛为仓内
 // internal 单源——internal 路径保住「不进导出面」的初衷，两包经类型别名
 // 转发，既有导入面零破坏。
+//
+// 生命周期: Experimental
 package ticker
 
 import "time"

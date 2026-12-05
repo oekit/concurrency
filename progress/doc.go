@@ -13,4 +13,6 @@
 //	t.UpdatePhase("init", progress.PhaseActive, 0)
 //	t.UpdatePhase("init", progress.PhaseCompleted, 100)
 //	fmt.Println(t.GetOverallProgress()) // 33.33
+//
+// 生命周期: Experimental
 package progress

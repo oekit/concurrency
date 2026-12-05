@@ -45,4 +45,6 @@
 //
 // 拿令牌桶硬凑这套语义会缺一笔账：Allow 返回 false 只说明「这次没通过」，
 // 没有「抑制了几次」的口径（见 Throttle.Suppressed）。
+//
+// 生命周期: Stable
 package ratelimit

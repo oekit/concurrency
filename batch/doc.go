@@ -15,4 +15,6 @@
 //	})
 //	exe.Add(task)
 //	defer exe.Wait() // 进程退出前排空积压
+//
+// 生命周期: Experimental
 package batch
