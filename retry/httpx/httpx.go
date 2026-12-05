@@ -2,9 +2,12 @@
 // 收编消费方各自手写的同一段分类逻辑（429/5xx 重试、其余 4xx 拒收不重试、
 // ctx 取消不重试）。
 //
-// 第三方依赖为零——不 import net/http：状态码以 int 传入，调用方用自己的 HTTP
-// 客户端类型；URL 形态原语（#208 的 query 凭据剥离）只依赖 net/url。唯一的同模块
-// 依赖是 breaker（仅为把 ErrCircuitOpen 默认判为不可重试，#377），不引入任何外部包。
+// 第三方依赖为零——本包自身不 import net/http：状态码以 int 传入，调用方用
+// 自己的 HTTP 客户端类型；URL 形态原语（#208 的 query 凭据剥离）只依赖 net/url。
+// 同模块依赖：breaker（仅为把 ErrCircuitOpen 默认判为不可重试，#377）、
+// pkg/contextx（取消判定）与 pkg/httpjson（Retry-After 解析单源，R7 收编后
+// 本包 ParseRetryAfter 薄委托；标准库 net/http 仅经该包间接引入），不引入任何
+// 外部三方包。
 //
 // 接入形态（两问一体：「该不该重试」+「隔多久再试」）：
 //
