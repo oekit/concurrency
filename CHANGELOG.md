@@ -1,3 +1,7 @@
+## [v0.43.1] — 2026-12-05
+
+- refactor(retry/httpx): ParseRetryAfter 删除手写解析器、薄委托 pkg/httpjson 单源（矩阵唯一规范实现，44 项输入差分零差异；Retry-After:0=立即重试语义按 RFC 7231 统一，跨仓调用方行为不变）；地板 pkg v0.69.1。
+
 ## [v0.43.0] — 2026-12-01
 
 - - 2026-12-01 六路审计·弹性族条目 3/4（concurrency#414）：retry.DelayHint 契约裁决钉死——建议命中路径改为封顶直返（**行为修正**：此前「建议值再叠抖动」与 httpx 的「建议不叠」口径互斥且都自称对齐单源，裁决采 httpx 语义：Retry-After 是服务端对限流窗口的直接指令，不叠客户端随机档），Config.DelayHint godoc 钉三段契约（建议覆盖+MaxDelay 封顶+不叠抖动），附实测钉子；retry.IdempotentMethod 新增——RFC 9110 幂等+TRACE 重放安全门方法集单源（httpx idempotentForRetry 与 nns-endpoint methodIdempotent 双副本收编面，消费方随地板波迁移；#129 重放安全语义）
