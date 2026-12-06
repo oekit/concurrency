@@ -523,6 +523,111 @@ func (kl *KeyedLimiterOf[K]) AllowWithRate(key K, rate int64, newBucket func() L
 	return l.Allow()
 }
 
+// AllowWithRateWithRetryAfter 按本次速率取配额：一次判定完成「速率热更 + 容量护栏 +
+// 令牌探测 + Retry-After」（#443）。
+//
+// 这是 ReplaceIfChanged / CurrentRate / AllowWithRetryAfter 三件套的**组合入口**——
+// 那三件套各自加锁、各自返回，消费方只能靠「ReplaceIfChanged 返回 false」再
+// 「CurrentRate 反解」来区分「同速率已登记」与「表满拒绝新 key」；两次调用之间
+// 存在窗口：并发换速时窗口内读到的是别的速率 ⇒ 把「已登记但被并发换速」误判成
+// 「表满拒绝新 key」⇒ 返回 60s 保守建议而不是令牌桶的真实 wait（TOCTOU）。
+//
+// 本入口把判定收进**一次锁内**（速率热更判定 + 容量护栏判定），消费方不再需要
+// 影子表、也不再需要反解二义：overCap 显式化，wait/ok 一次取回。
+//
+// 语义：
+//   - ok=true：放行（wait=0）；
+//   - ok=false 且 overCap=true：**容量护栏拒绝未登记 key**（表满）——wait 取
+//     WithOverCapRetryAfter 的保守建议；
+//   - ok=false 且 overCap=false：配额耗尽（已登记 key 的桶真的没令牌了）——
+//     wait 取桶的真实探测值（探测不可用时回退 WithOverCapRetryAfter，绝不静默 0）。
+//
+// 与既有入口的关系：
+//   - AllowWithRate：本入口的子集（少了 wait 与 overCap），判定口径一致；
+//   - AllowWithRetryAfter：不带速率元数据的固定配额入口（桶由 factory 建）；
+//   - ReplaceIfChanged / CurrentRate：**签名不变**（additive），但动态配额消费方
+//     应改走本入口——反解二义的胶水由此退役。
+//
+// 锁序纪律（与既有入口同款）：建桶在库锁之外（消费方闭包里读自持锁的速率状态
+// 会与库锁形成锁序倒置，#33）；令牌探测（Allow/RetryAfter）在库锁之外对选中的
+// 桶执行——库锁是全 key 共享的，在锁内探测会把所有 key 的探测串成一条线，且外部
+// Limiter 若在回调里重入本管理器会自死锁。**判定**（速率/护栏）在一次锁内完成
+// ——这才是消除 TOCTOU 的关键：overCap 与「用哪个桶」出自同一次锁获取，二者
+// 不可能被并发换速撕开。
+//
+// 参数校验：rate<=0 或 newBucket 为 nil 一律 panic（配置错误启动即暴露，同
+// AllowWithRate）。
+func (kl *KeyedLimiterOf[K]) AllowWithRateWithRetryAfter(key K, rate int64, newBucket func() Limiter) (wait time.Duration, ok bool, overCap bool) {
+	if rate <= 0 {
+		panic(fmt.Sprintf("ratelimit: AllowWithRateWithRetryAfter rate must be > 0, got %d", rate))
+	}
+	if newBucket == nil {
+		panic("ratelimit: AllowWithRateWithRetryAfter newBucket must not be nil")
+	}
+
+	// 快路径：库内登记的速率与本次一致 ⇒ 直接用现桶（零分配、不动桶）
+	kl.reg.RLock()
+	entry, found := kl.reg.lookupLocked(key)
+	if found && entry.hasRate && entry.rate == rate {
+		entry.lastSeen.Store(kl.now().UnixNano())
+		l := entry.limiter
+		kl.reg.RUnlock()
+		w, allowed := kl.probeAllow(l)
+		return w, allowed, false
+	}
+	kl.reg.RUnlock()
+
+	// 慢路径：锁外建桶（#33 锁序结论），落锁内一次完成「换桶判定 + 护栏判定」
+	l := newBucket()
+	if l == nil {
+		// newBucket 返回 nil：不登记（对齐 Get/AllowWithRate 拒 nil 契约），
+		// 但 wait 仍给保守建议值——绝不静默回 0（否则 429 + Retry-After: 0
+		// 直接引发重试风暴）。
+		return kl.retryAfter, false, false
+	}
+	kl.reg.Lock()
+	cur, hit := kl.reg.lookupLocked(key)
+	if hit && cur.hasRate && cur.rate == rate {
+		// 竞态方已装好同速率桶：白建的那只丢弃，以库内元数据为准
+		cur.lastSeen.Store(kl.now().UnixNano())
+		l = cur.limiter
+		kl.reg.Unlock()
+		w, allowed := kl.probeAllow(l)
+		return w, allowed, false
+	}
+	// 换桶（速率不一致或未登记元数据）：已登记 key 不受护栏约束（热更不被卡）；
+	// 未登记 key 走护栏（表满先回收空闲条目，仍满 ⇒ 拒绝并计一次 OverCapHits）。
+	installed, evicted := kl.installLocked(key, l, rate, true)
+	kl.reg.Unlock()
+	kl.reportEvicts(evicted)
+	if !installed {
+		// 容量护栏拒绝未登记 key ⇒ overCap 显式化（消费方不再靠 CurrentRate 反解）
+		return kl.retryAfter, false, true
+	}
+	wait, ok = kl.probeAllow(l)
+	return wait, ok, false
+}
+
+// probeAllow 取令牌并在被拒时给出建议等待（不消耗配额的探测）。
+//
+// 探测语义与 AllowWithRetryAfter 同款：支持探测的实现返回真实等待值；不支持
+// 探测的外部 Limiter（或限流器本身不可用）回退 WithOverCapRetryAfter 的保守
+// 建议值——绝不静默回 0（429 + Retry-After: 0 会让客户端立即重试再被打回，
+// 重试风暴）。探测在库锁之外执行（库锁全 key 共享，见 AllowWithRateWithRetryAfter
+// 的锁序说明）。
+func (kl *KeyedLimiterOf[K]) probeAllow(l Limiter) (wait time.Duration, ok bool) {
+	if l == nil {
+		return kl.retryAfter, false
+	}
+	if l.Allow() {
+		return 0, true
+	}
+	if wait, probeOK := peekRetryAfter(l); probeOK {
+		return wait, false
+	}
+	return kl.retryAfter, false
+}
+
 // CurrentRate 返回 key 当前登记的速率元数据（#141 的元数据出口）：
 // ok=false 表示 key 不存在或登记时未带元数据（factory/Create/Replace 路径）。
 // 用于消费方观测/对账「这个 key 现在生效的是哪一档」——事实以库内登记为准。
