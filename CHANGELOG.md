@@ -1,3 +1,13 @@
+## [v0.44.0] — 2026-12-07
+
+- feat(ratelimit): KeyedLimiterOf 新增组合入口 `AllowWithRateWithRetryAfter`——按 key 动态速率的热更判定、容量护栏判定、令牌探测与 Retry-After 一次取回（#443）
+
+按 key 动态速率的消费路径此前要串三次调用：`ReplaceIfChanged`（判定是否换速）→ `CurrentRate`（反解「同速率已登记 vs 表满拒绝新 key」的二义）→ `AllowWithRetryAfter`（取令牌 + Retry-After）。三段各自加锁、各自返回，组合判定存在 TOCTOU 窗口：并发换速时两次调用之间窗口内读到的是别的速率 ⇒ 把「已登记但被并发换速」误判成「表满拒绝新 key」⇒ 消费方回 60s 保守建议而不是令牌桶的真实 wait；且每个消费方都要复刻这段胶水。
+
+新增 `AllowWithRateWithRetryAfter(key, rate, newBucket) => (wait, ok, overCap)`：速率热更判定 + 容量护栏判定在一次锁内完成（overCap 与「用哪个桶」出自同一次锁获取，不会被并发换速撕开）；容量护栏拒绝未登记 key ⇒ `overCap=true` 且 wait 取 `WithOverCapRetryAfter`；已登记 key 令牌耗尽 ⇒ `overCap=false` 且 wait 取桶的真实探测值——overCap 显式化，消费方不再靠 `CurrentRate` 反解二义、不再自维护影子表。锁序纪律与既有入口同款：建桶在库锁之外（#33 锁序结论），令牌探测在库锁之外执行。既有 `AllowWithRate` / `AllowWithRetryAfter` / `ReplaceIfChanged` / `CurrentRate` 签名全部不变（additive；ratelimit 包 Stable，同 minor 线内只允许 additive）。
+
+关联问题单：concurrency#443。
+
 ## [v0.43.2] — 2026-12-06
 
 - feat(api-lifecycle): 接入 API 生命周期清单（并发原语对外承诺面）——21 个生产包逐包定级 + reason，包注释标记 ↔ 清单 level 三处一致由门禁强制（新增包未登记 / level 漂移 / 标记缺失即红）；CI 按本仓声明的不可变 SHA（data/matrix_tools_ref）取判据，取源失败可见（matrix-tools#397）
