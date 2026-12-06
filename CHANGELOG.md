@@ -1,3 +1,9 @@
+## [v0.43.2] — 2026-12-06
+
+- feat(api-lifecycle): 接入 API 生命周期清单（并发原语对外承诺面）——21 个生产包逐包定级 + reason，包注释标记 ↔ 清单 level 三处一致由门禁强制（新增包未登记 / level 漂移 / 标记缺失即红）；CI 按本仓声明的不可变 SHA（data/matrix_tools_ref）取判据，取源失败可见（matrix-tools#397）
+
+关联问题单：matrix-tools#397。
+
 ## [v0.43.1] — 2026-12-05
 
 - refactor(retry/httpx): ParseRetryAfter 删除手写解析器、薄委托 pkg/httpjson 单源（矩阵唯一规范实现，44 项输入差分零差异；Retry-After:0=立即重试语义按 RFC 7231 统一，跨仓调用方行为不变）；地板 pkg v0.69.1。
