@@ -1,5 +1,8 @@
 # concurrency API 生命周期清单
 #
+# 口径单源见 oekit/matrix-tools/docs/api-lifecycle-guide.md
+# （三档分级、breaking 定义、since 复算公式、嵌套模块边界与 symbols remove 纪律）。
+#
 # 双面设计（口径与 pkg 的 api-lifecycle.yaml 同源，但**独立成册**）：
 # 本文件既是「声明面」（每个生产包的稳定性分级 + 定级理由，供消费方与 AI
 # 对齐），也是「可执行面」（由 matrix-tools 的门禁脚本逐条校验，违反即红）。
