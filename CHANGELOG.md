@@ -1,3 +1,7 @@
+## [v0.44.1] — 2026-12-08
+
+- fix(ratelimit): 换速窗口与「拒绝却回 0」两个窄窗口契约闭合（#449）; test(async): panic 契约套件补齐 8/8 交付面 + 标签与汇报侧断言（#450）
+
 ## [v0.44.0] — 2026-12-07
 
 - feat(ratelimit): KeyedLimiterOf 新增组合入口 `AllowWithRateWithRetryAfter`——按 key 动态速率的热更判定、容量护栏判定、令牌探测与 Retry-After 一次取回（#443）
