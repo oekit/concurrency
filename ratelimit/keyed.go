@@ -26,6 +26,9 @@ type KeyedLimiterOf[K comparable] struct {
 	now         func() time.Time // 时钟别名（与 reg.now 同一函数值，构造期固化；WithClock/#361）
 	overCapHits atomic.Int64
 	evictions   atomic.Int64
+	// installSeq 是全局安装序号（#449）：每次安装条目 +1，供「库内条目是否
+	// 比本地桶新」的判定使用（见 limiterEntry.installSeq）。
+	installSeq atomic.Uint64
 }
 
 // KeyedLimiter 是 string key 的别名，兼容既有调用方。
@@ -73,6 +76,16 @@ type limiterEntry struct {
 	lastSeen atomic.Int64 // UnixNano，无锁更新
 	rate     int64        // 速率元数据（WithRate 家族登记；见 ReplaceIfChanged）
 	hasRate  bool         // rate=0 是合法元数据之外的「未登记」标记——不用 rate==0 判
+	// installSeq 是本条目被安装时的全局安装序号（#449）：用于判定「库内条目
+	// 是否比调用方本地桶新」——换速瞬间的在飞请求不得用旧配额的桶覆盖掉
+	// 已经装好的新桶（见 AllowWithRateWithRetryAfter 的换速窗口说明）。
+	//
+	// 为什么不能用 lastSeen：lastSeen 在**每次命中**时也会刷新（快路径的
+	// 存在性刷新），拿它当「安装时刻」会把「用过一次旧桶」误判成「库内更新」。
+	// 安装序号只随安装递增 ⇒ 语义唯一。
+	//
+	// 读侧在 registry 读锁内、写侧在写锁内（条目创建后随指针发布）⇒ 无需原子。
+	installSeq uint64
 }
 
 // KeyedOption 是 KeyedLimiterOf 的函数选项。
@@ -306,6 +319,8 @@ func (kl *KeyedLimiterOf[K]) guardLocked(now time.Time) (evicted []keyedEviction
 func (kl *KeyedLimiterOf[K]) installEntryLocked(key K, l Limiter, rate int64, hasRate bool) *limiterEntry {
 	entry := &limiterEntry{limiter: l, rate: rate, hasRate: hasRate}
 	entry.lastSeen.Store(kl.now().UnixNano())
+	// 安装序号（#449）：只随安装递增，与「命中刷新 lastSeen」无关。
+	entry.installSeq = kl.installSeq.Add(1)
 	kl.reg.putLocked(key, entry)
 	return entry
 }
@@ -578,6 +593,13 @@ func (kl *KeyedLimiterOf[K]) AllowWithRateWithRetryAfter(key K, rate int64, newB
 	kl.reg.RUnlock()
 
 	// 慢路径：锁外建桶（#33 锁序结论），落锁内一次完成「换桶判定 + 护栏判定」
+	//
+	// 换速窗口（#449）：建桶在锁外 ⇒ 这段时间里别的请求可能按**新速率**装好了
+	// 库内桶。此时若本请求拿**旧速率**的桶覆盖回去，被降档惩治的 key 就能借
+	// 在飞窗口反复拿到满桶（限流**放松**方向，与本入口的宣称面相反）。
+	// 用安装序号判定「库内条目是否比本地桶新」：序号更大 ⇒ 以库内为准
+	// （不覆盖），与快路径命中分支的处理对齐。
+	seqBefore := kl.installSeq.Load()
 	l := newBucket()
 	if l == nil {
 		// newBucket 返回 nil：不登记（对齐 Get/AllowWithRate 拒 nil 契约），
@@ -589,6 +611,15 @@ func (kl *KeyedLimiterOf[K]) AllowWithRateWithRetryAfter(key K, rate int64, newB
 	cur, hit := kl.reg.lookupLocked(key)
 	if hit && cur.hasRate && cur.rate == rate {
 		// 竞态方已装好同速率桶：白建的那只丢弃，以库内元数据为准
+		cur.lastSeen.Store(kl.now().UnixNano())
+		l = cur.limiter
+		kl.reg.Unlock()
+		w, allowed := kl.probeAllow(l)
+		return w, allowed, false
+	}
+	if hit && cur.hasRate && cur.installSeq > seqBefore {
+		// 库内条目是本请求建桶**期间**装上的（更新的意图）⇒ 以库内为准，
+		// 不用旧配额的桶覆盖（#449：覆盖 ⇒ 满桶重置 + 旧速率放行 = 限流放松）。
 		cur.lastSeen.Store(kl.now().UnixNano())
 		l = cur.limiter
 		kl.reg.Unlock()
@@ -622,7 +653,11 @@ func (kl *KeyedLimiterOf[K]) probeAllow(l Limiter) (wait time.Duration, ok bool)
 	if l.Allow() {
 		return 0, true
 	}
-	if wait, probeOK := peekRetryAfter(l); probeOK {
+	// probeOK=true 但 wait<=0 是**自相矛盾**的探测结果（限流器刚拒绝了本次
+	// 放行，却说「立刻可重试」）——照抄它会让拒绝带着 wait=0 返回，违反本函数
+	// 「绝不静默回 0」的承诺（429 + Retry-After: 0 ⇒ 客户端立即重试再被打回，
+	// 重试风暴）。这类结果按「探测不可用」处理，回退保守建议值（#449）。
+	if wait, probeOK := peekRetryAfter(l); probeOK && wait > 0 {
 		return wait, false
 	}
 	return kl.retryAfter, false
