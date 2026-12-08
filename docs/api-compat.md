@@ -1,5 +1,7 @@
 # API 兼容策略与生命周期分级
 
+> **口径单源**：三档分级、breaking 定义、`since` 复算公式、嵌套模块边界与 `symbols` `remove` 纪律统一见 [`oekit/matrix-tools/docs/api-lifecycle-guide.md`](https://github.com/oekit/matrix-tools/blob/main/docs/api-lifecycle-guide.md)。
+>
 > 写给两拨人：**消费方开发者**——升级 concurrency 前想知道「哪些包敢随便升、哪些要读
 > CHANGELOG」；**改本仓的 AI 代理与维护者**——想改一个包之前先知道「这个级别允许我改什么」。
 >
