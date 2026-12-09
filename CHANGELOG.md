@@ -1,3 +1,11 @@
+## [v0.45.0] — 2026-12-09
+
+- - feat(ratelimit): 新增 Realert 键控「首报+窗口重报+累计计数」原语——可观测失败的上报节流，与 Throttle 写合并分工（#458）
+- feat(async): 补 DetachedWithTimeout 收场有界上下文——脱钩取消 + values/trace 保留 + 明确截止上界（#459）
+- chore(deps): 依赖地板追平 github.com/oekit/pkg v0.76.0（#462）
+
+关联问题单：concurrency#458、concurrency#459。
+
 ## [v0.44.1] — 2026-12-08
 
 - fix(ratelimit): 换速窗口与「拒绝却回 0」两个窄窗口契约闭合（#449）; test(async): panic 契约套件补齐 8/8 交付面 + 标签与汇报侧断言（#450）
