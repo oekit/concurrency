@@ -77,10 +77,13 @@ func (b *Backoff) next(n int) time.Duration {
 		if j > 1 {
 			j = 1
 		}
-		d = d * (0.5 + 0.5*j)
+		d *= 0.5 + 0.5*j
 	}
-	if d > float64(math.MaxInt64) {
-		d = float64(math.MaxInt64)
+	// float64(math.MaxInt64) 实际是 2^63（int64 上界在 float64 里不可精确
+	// 表示）⇒ 直接转 time.Duration 会溢出成负值（-2562047h47m16.854775808s）。
+	// 这里按「>= 上界」判并返回 MaxInt64 本身（int64 常量，转换精确）。
+	if d >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
 	}
 	return time.Duration(d)
 }
