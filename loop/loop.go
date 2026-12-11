@@ -49,6 +49,23 @@ type Config struct {
 	FirstDelay time.Duration
 	// Name 可选任务名：panic 汇报带 task 标签（async.RunSafeLabeled），便于按任务聚合。
 	Name string
+	// Backoff 可选退避节奏（#466）；nil = 恒定间隔（既有行为逐字不变）。
+	//
+	// 非 nil 时：轮次之间的等待时长由退避序列给出（Initial → Factor 增长 →
+	// Max 封顶 → 抖动，见 [Backoff]），从**本轮结束**起算。
+	//
+	// 与既有字段的组合语义（逐条钉死）：
+	//
+	//   - 退避节奏恒为「本轮结束后间隔」语义（退避本身就是这个节奏）⇒
+	//     [Config.IntervalMode] 在退避档下被忽略（即便它是缺省值
+	//     IntervalFixed）；
+	//   - [Config.Interval] 在退避档下被忽略；**同时设置两者（Interval > 0
+	//     且 Backoff != nil）判为非法配置 ⇒ 构造期 panic**（两个节奏源互相
+	//     矛盾，静默取其一是「配置写了没生效」那类静默失效）；
+	//   - 「成功/失败」判据：轮次**正常返回** = 成功（退避重置回 Initial），
+	//     轮次**panic 收编** = 失败（退避增长一档）。loop 的轮次函数没有
+	//     error 返回值，panic 收编是当前 API 下唯一可观测的失败信号。
+	Backoff *Backoff
 }
 
 // Loop 一个正在运行的周期任务循环。
@@ -86,6 +103,12 @@ type Loop struct {
 // 入口已取消的 ctx 会被拒绝启动并打一行可定位的 warn 日志（连首跑都不执行，
 // 与 FirstDelay 路径的取消语义对齐）。
 func Run(ctx context.Context, cfg Config, fn func(ctx context.Context)) *Loop {
+	// 退避档与恒定间隔档互斥（构造期 fail-fast，仓规总则①）：两个节奏源
+	// 同时设置时，静默取其一是「配置写了没生效」那类静默失效——比当场炸
+	// 掉更难查。
+	if cfg.Backoff != nil && cfg.Interval > 0 {
+		panic("loop: Config.Backoff 与 Config.Interval 互斥——退避档自带节奏，两个节奏源同时设置属非法配置（fail-fast，仓规总则①）")
+	}
 	ctx = contextx.OrBackground(ctx)
 	l := &Loop{done: make(chan struct{})}
 	async.GoSafeLabeled(cfg.Name, func() {
@@ -252,6 +275,14 @@ func (l *Loop) loop(ctx context.Context, cfg Config, fn func(ctx context.Context
 		}
 	}
 
+	// 退避节奏档（#466）：首跑与节奏都在退避分支里——首轮的失败必须计入
+	// 退避序列（否则「首轮就炸」的轮次会被当成成功，退避不增长）。与
+	// Interval 档是两条互斥的分支（构造期已判互斥，见 Run）。
+	if cfg.Backoff != nil {
+		l.loopBackoff(ctx, cfg, fn)
+		return
+	}
+
 	// 立即首跑；此后按模式迭代
 	l.runOnce(cfg.Name, ctx, fn)
 
@@ -288,6 +319,58 @@ func (l *Loop) loop(ctx context.Context, cfg Config, fn func(ctx context.Context
 			l.runOnce(cfg.Name, ctx, fn)
 		}
 	}
+}
+
+// loopBackoff 退避节奏的循环体（#466）：首跑立即（与既有 loop 同口径），
+// 此后每轮之间按退避序列等待——轮次 panic 收编视为失败（退避增长一档），
+// 轮次正常返回视为成功（退避重置回 Initial）。
+//
+// 退避档恒为「本轮结束后间隔」语义（退避本身就是这个节奏）⇒ Config.IntervalMode
+// 在退避档下被忽略（构造期已与 Interval 判互斥，见 Run）。
+func (l *Loop) loopBackoff(ctx context.Context, cfg Config, fn func(ctx context.Context)) {
+	b := cfg.Backoff
+	fails := 0 // 连续失败轮数；成功即清零（退避重置回 Initial）
+	// 首轮立即（与既有 loop 同口径：首跑不等任何间隔）。
+	if l.runOnceBackoff(cfg.Name, ctx, fn) {
+		fails = 1
+	}
+	for {
+		// fails=0（刚成功过）时等待 Initial——即「退避重置回 Initial」口径。
+		n := fails
+		if n < 1 {
+			n = 1
+		}
+		if err := retry.Wait(ctx, b.next(n)); err != nil {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if l.runOnceBackoff(cfg.Name, ctx, fn) {
+			fails++
+		} else {
+			fails = 0
+		}
+	}
+}
+
+// runOnceBackoff 执行一轮并回报本轮是否 panic 收编（= 失败信号）。
+//
+// panic 仍经 async.RunSafeLabeled 收编并按任务标签上报（观测面与既有
+// 形态逐字一致）；这里只额外把「本轮是否炸了」这一事实带回给退避节奏。
+func (l *Loop) runOnceBackoff(name string, ctx context.Context, fn func(ctx context.Context)) (failed bool) {
+	async.RunSafeLabeled(name, func() {
+		defer func() {
+			if r := recover(); r != nil {
+				failed = true
+				// 交回 RunSafeLabeled 收编与上报（观测面不变）。
+				panic(r)
+			}
+		}()
+		failed = false
+		fn(ctx)
+	})
+	return failed
 }
 
 // runOnce 执行一轮。panic 经 RunSafe 收编，循环存活。
