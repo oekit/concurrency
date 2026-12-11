@@ -68,7 +68,7 @@ err := retry.Do(ctx, retry.Config{}, func(attempt int) error {
 
 - 需要日志记录 panic → 配合 [logx](https://github.com/oekit/logx) 的 `SetPanicHandler`
 - 需要进程内缓存/去重合并的高级组合 → [data](https://github.com/oekit/data)
-- 本仓为 L0 基础件：零矩阵内依赖（第三方仅 golang.org/x/time）
+- 本仓为 L0 基础件：矩阵内依赖 `pkg`（微工具集）与 `logx`（v0.46.0 起，drain 的留痕门面；此前零矩阵内依赖，第三方仅 golang.org/x/time）
 
 
 ## 矩阵总览（23 活跃模块，自动生成）

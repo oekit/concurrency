@@ -69,6 +69,10 @@ packages:
     level: Experimental
     since: v0.44.0
     reason: 预算/配额原语——BudgetOption 改名那轮 breaking（0.x minor）已完成，但接口面随宿主接入仍在调，实测跨仓消费方 0 个（仓内自用为主）。
+  - pkg: drain
+    level: Experimental
+    since: v0.46.0
+    reason: 优雅排水（轮 ctx 取消脱钩/在途集合轮询收敛/预算强制收刀三合一）——自 goagent-kernel 上抛（concurrency#476）；kernel 侧 Stable since v0.33.0、判据面冻结，本仓初值如实记 Experimental，晋级按 api-compat 惯例走。
   - pkg: fanout
     level: Experimental
     since: v0.44.0
