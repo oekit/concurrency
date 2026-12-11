@@ -1,3 +1,15 @@
+## [v0.46.0] — 2026-12-11
+
+- feat(loop): 补退避节奏——Config.Backoff + Backoff 序列（Initial×Factor^n、Max 封顶、可注入抖动源；失败=轮次 panic 收编、成功=正常返回且退避重置回 Initial；与 Interval 同设判非法配置构造期 fail-fast）（#466）
+- feat(retry): 补 OnSentinel 预设构造子——哨兵可重试 + 零退避（CAS 竞争重试形态单源化；target 为 nil 时判据恒假 fail-closed）（#467）
+- feat(group): 补 All() 聚合读面——排空路径丢弃的多 Actor 错误不再读后即弃（Run 返回值与排空语义逐字不变）（#468）
+- feat(async): 补 Runner 实例形态的 fn-error 上报——Runner.GoSafeWithErr/GoSafeWithContext/RunSafeWithErr（错误进实例 handler，不进全局 handler）（#469）
+- feat(async): PanicError.As 单向互认 pkg/errors.PanicError——跨载体 errors.As 可互认（Error() 文案差异须走 api-lifecycle 降级流程，另案）（#470）
+- feat(syncx): 补 KeyedGate 的 Len/Delete 观测回收口——空闲档可删、有在途持有者或在途取名时拒删（保证同键不超发）（#471）
+- docs(retry): Wait 补 pkg/timex.SleepContext 跨仓对账锚点——两侧互加、钉死 d<=0 口径差异与「一侧语义变更须两处同步」；仓内唯一等待原语措辞限定为仓内（#472）
+
+关联问题单：concurrency#466、concurrency#467、concurrency#468、concurrency#469、concurrency#470、concurrency#471、concurrency#472。
+
 ## [v0.45.0] — 2026-12-09
 
 - - feat(ratelimit): 新增 Realert 键控「首报+窗口重报+累计计数」原语——可观测失败的上报节流，与 Throttle 写合并分工（#458）
