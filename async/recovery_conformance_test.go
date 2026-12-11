@@ -158,6 +158,15 @@ func TestPanicErrorConformance(t *testing.T) {
 			var pe *async.PanicError
 			return errors.As(err, &pe)
 		},
+		// 类型信息读取面（#470）：本仓载体提供 ValueType()，口径与 org 收编
+		// 单源同源（%T），且穿透 %w 包装保持一致——由共享契约套件断言。
+		ValueType: func(err error) string {
+			var pe *async.PanicError
+			if errors.As(err, &pe) {
+				return pe.ValueType()
+			}
+			return ""
+		},
 	})
 }
 

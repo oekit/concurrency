@@ -76,6 +76,25 @@ func (e *PanicError) As(target any) bool {
 	return false
 }
 
+// ValueType 返回 panic 值的类型名（%T 口径）——类型信息的**程序化读取面**
+// （#470）。
+//
+// 为什么要有它：#470 的病灶是「类型信息只存在于文案里」——pkg 载体的
+// Error() 文本带 %T，但调用方要按类型做判定（分类 / 告警路由 / 序列化）
+// 只能正则啃文案；本仓载体的文案连类型段都没有，类型信息对调用方彻底
+// 失焦。本方法把类型信息补成可编程读取的面。
+//
+// 口径单源：规则本体在 org 收编单源 pkg/errors.PanicError.ValueType
+// （v0.79.0 起），本仓载体是兼容载体，转调之，不自研第二份 %T 口径——
+// 两族载体各写一份规则正是 #470 指出的漂移形态。
+//
+// 本方法**不改既有文案**：Error() 文案是否补类型段是对 Stable 包可观测语义
+// 的破坏性变更，须走 api-lifecycle 的降级 + 公告流程（另案，见 #470）。
+func (e *PanicError) ValueType() string {
+	carrier := pkgerrors.PanicError{Value: e.Value}
+	return carrier.ValueType()
+}
+
 // NewPanicError 供包内其他收编点（syncx.FanInErr 逐槽、singleflight waiter）
 // 构造统一载体；外部消费方一般不需要——错误已经从 RunSafe*/Slot.Err 拿到。
 func NewPanicError(r any) *PanicError {
