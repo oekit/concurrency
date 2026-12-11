@@ -18,6 +18,9 @@ import (
 //	err := g.Run()
 type Group struct {
 	actors []actor
+	// errs 是最近一次 Run 收齐的全部 Actor 错误（首个在前）——排空丢弃的
+	// 那批错误的读面（#468）。Run 返回后由 All 读出。
+	errs []error
 }
 
 // Add 注册一个 Actor（execute + interrupt 函数对）。
@@ -53,13 +56,48 @@ func (g *Group) Run() error {
 
 	// 排空等待放 defer：即使 interrupt 环节未来引入意外 panic 路径，
 	// Run 也保证等齐所有 Actor 再返回（不泄漏未通知、未等待的 goroutine）。
+	//
+	// 排空不再「读后即弃」（#468）：其余 Actor 的错误被聚合进 g.errs，
+	// 由 All 读出——两台 server 同时 listen 失败（端口冲突 + 配置坏）
+	// 时第二个错误此前永久消失，排障只能看到第一个。Run 的返回值仍是
+	// 首个错误（逐字不变），排空语义（等齐不泄漏）也不变。
 	defer func() {
+		rest := make([]error, 0, cap(errors)-1)
 		for i := 1; i < cap(errors); i++ {
-			<-errors //nolint:errcheck // 排空丢弃是本意（值已在上方 err := 取走）；golangci v2.15 起 errcheck 检查 error 型 channel 接收、v2.14（CI 默认）不报——directive 对两版成立
+			if e := <-errors; e != nil {
+				rest = append(rest, e)
+			}
 		}
+		all := make([]error, 0, len(rest)+1)
+		if err != nil {
+			all = append(all, err)
+		}
+		all = append(all, rest...)
+		g.errs = all
 	}()
 
 	return err
+}
+
+// All 返回本次 Run 收齐的全部 Actor 错误（#468）：首个错误在前，其余是
+// 排空路径上聚合回来的错误。
+//
+// Run 仍只返回**第一个**退出的 Actor 的 error（返回值逐字不变），其余
+// 错误此前在排空路径里被读走即弃（无任何观测口）——两台 server 同时
+// listen 失败时第二个错误永久消失，排障只能看到第一个。All 是那批错误
+// 的读面：Run 返回后调用即可拿到全部错误，按需判别/上报。
+//
+// 语义边界：
+//
+//   - Run 尚未调用或正在调用中：All 返回 nil（数据未就绪）；
+//   - Run 返回后：All 返回本次 Run 收齐的错误列表；
+//   - Actor 正常返回（error == nil）不计入（nil 不是错误）；
+//   - All 不改变 Run 的行为，也不需要额外调用；Group 零值可用。
+//
+// 并发：All 应在 Run 返回后调用（与 Run 同 goroutine 或在 Run 返回后
+// 才开始的读面）——同一 Group 上并发 Run/All 没有意义。
+func (g *Group) All() []error {
+	return g.errs
 }
 
 type actor struct {

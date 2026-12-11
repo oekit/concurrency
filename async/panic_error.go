@@ -50,6 +50,32 @@ func (e *PanicError) Unwrap() error {
 	return nil
 }
 
+// As 让 errors.As 能把 *PanicError 判成 *pkgerrors.PanicError（#470）。
+//
+// 背景：panic 收编有两个载体——本仓的兼容载体 *async.PanicError（多带一个
+// Task 标签）与 org 单源的 *pkgerrors.PanicError（#381）。跨收编点搬运错误
+// 的调用方必须对两种具体类型各写一次 As 分支（同一 panic 事件经不同收编点
+// 产出不同类型），按 panic 文案做的告警正则（panic: (\w+)）在两族日志里
+// 命中率也不同。
+//
+// 本方法让两个载体**单向互认**：errors.As(asyncErr, &pkgErr) 现在能取到
+// *pkgerrors.PanicError（Value 与 Stack 逐字搬运）。Task 标签是本仓专有
+// 字段，pkg 载体里没有对应位置——标签只在本仓载体上保留。
+//
+// 单向的原因：pkg 是零内部依赖底座，不能反向引 concurrency ⇒ pkg 侧的
+// *pkgerrors.PanicError 无法反向认本仓载体（那需要 pkg 引 concurrency，
+// 破红线）。本仓引 pkg 是允许的方向边。
+//
+// 文案差异（async 的 Error() 不带 %T 类型段）本轮**不改**——那是对 Stable
+// 包可观测语义的破坏性变更，须走 api-lifecycle 的降级 + 公告流程（另案）。
+func (e *PanicError) As(target any) bool {
+	if t, ok := target.(**pkgerrors.PanicError); ok {
+		*t = &pkgerrors.PanicError{Value: e.Value, Stack: e.Stack}
+		return true
+	}
+	return false
+}
+
 // NewPanicError 供包内其他收编点（syncx.FanInErr 逐槽、singleflight waiter）
 // 构造统一载体；外部消费方一般不需要——错误已经从 RunSafe*/Slot.Err 拿到。
 func NewPanicError(r any) *PanicError {

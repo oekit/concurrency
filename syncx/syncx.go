@@ -22,23 +22,84 @@ import (
 type KeyedGate struct {
 	mu    sync.Mutex
 	cap   int
-	slots map[string]chan struct{}
+	slots map[string]*gateSlot
+}
+
+// gateSlot 单键档位：ch 是令牌通道（容量 = 该键的在飞上限）；pending 是
+// 「已取到档位、尚未完成取名」的调用方数——Delete 的空闲判定必须把它算进去
+// （#471）：否则「取到档位、还没把令牌塞进通道」的窗口里删档位会让那次
+// 取名落在一个已脱钩的通道上，同键随后重建新档位 ⇒ 同一键同时放行两个
+// 持有者（超发）。
+type gateSlot struct {
+	ch      chan struct{}
+	pending int
 }
 
 // NewKeyedGate 构造；cap<=0 = 不限（Acquire 直通零开销）。
 func NewKeyedGate(cap int) *KeyedGate {
-	return &KeyedGate{cap: cap, slots: map[string]chan struct{}{}}
+	return &KeyedGate{cap: cap, slots: map[string]*gateSlot{}}
 }
 
-func (g *KeyedGate) slot(key string) chan struct{} {
+// slot 取（必要时建）某键的档位，并把 pending 加一——调用方须在取名动作
+// 结束后经 settle 归还（无论取到没取到）。
+func (g *KeyedGate) slot(key string) *gateSlot {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	ch, ok := g.slots[key]
+	s, ok := g.slots[key]
 	if !ok {
-		ch = make(chan struct{}, g.cap)
-		g.slots[key] = ch
+		s = &gateSlot{ch: make(chan struct{}, g.cap)}
+		g.slots[key] = s
 	}
-	return ch
+	s.pending++
+	return s
+}
+
+// settle 取名动作结束：pending 减一（档位可能已被 Delete 脱钩——此时减的是
+// 已脱钩档位的计数，不影响 map 里任何档位）。
+func (g *KeyedGate) settle(s *gateSlot) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s.pending--
+}
+
+// Len 返回当前已建立的键档位数（观测口，#471）。
+//
+// 进程内「每模型/每租户在飞数」这类 KeyedGate 天然掌握的指标由此导出；
+// 键下线后也可据此核对档位是否已回收（配合 [KeyedGate.Delete]）。
+//
+// cap<=0（不限额）时恒返回 0：不限额档位不建槽位（Acquire 直通）。
+func (g *KeyedGate) Len() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.slots)
+}
+
+// Delete 回收某键的档位（回收口，#471）：该键当前**空闲**（无在途持有者、
+// 无在途取名）时删除档位并返回 true；否则返回 false（不删）。
+//
+// 语义边界：
+//
+//   - 键不存在 ⇒ 返回 false（没有可删的档位）；
+//   - 该键有在途持有者（令牌在通道里）⇒ 返回 false（删了会让持有者归还
+//     令牌时落进已脱钩的通道，且同键重建后超发）；
+//   - 该键有在途取名（已取到档位、令牌还没进通道）⇒ 返回 false（同上，
+//     见 [gateSlot.pending]）；
+//   - 删除后同键再次 Acquire 会重建档位（行为与首次使用逐字一致）。
+//
+// 键集有界性仍由调用方保证（包文档既有免责不变）——Delete 提供的是
+// 「键下线后按 key 释放」的显式回收口，不是自动回收。
+func (g *KeyedGate) Delete(key string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s, ok := g.slots[key]
+	if !ok {
+		return false
+	}
+	if len(s.ch) > 0 || s.pending > 0 {
+		return false
+	}
+	delete(g.slots, key)
+	return true
 }
 
 // Acquire 取一个键下在飞名额；ctx 取消（排队等待中）返回 ctx.Err()。
@@ -51,10 +112,11 @@ func (g *KeyedGate) Acquire(ctx context.Context, key string) (func(), error) {
 		return func() {}, nil
 	}
 	ctx = contextx.OrBackground(ctx)
-	ch := g.slot(key)
+	s := g.slot(key)
+	defer g.settle(s)
 	select {
-	case ch <- struct{}{}:
-		return idempotentRelease(func() { <-ch }), nil
+	case s.ch <- struct{}{}:
+		return idempotentRelease(func() { <-s.ch }), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -91,10 +153,11 @@ func (g *KeyedGate) TryAcquire(key string) (func(), bool) {
 	if g.cap <= 0 {
 		return func() {}, true
 	}
-	ch := g.slot(key)
+	s := g.slot(key)
+	defer g.settle(s)
 	select {
-	case ch <- struct{}{}:
-		return idempotentRelease(func() { <-ch }), true
+	case s.ch <- struct{}{}:
+		return idempotentRelease(func() { <-s.ch }), true
 	default:
 		return nil, false
 	}
