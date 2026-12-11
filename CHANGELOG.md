@@ -1,3 +1,9 @@
+## [v0.48.0] — 2026-12-12
+
+- 新增 async.PanicError.ValueType()——类型信息的程序化读取面转调 org 收编单源（%T 口径，与 pkg/errors 同源）；共享契约套件接入 Checks.ValueType（#470）
+
+关联问题单：concurrency#470。
+
 ## [v0.47.0] — 2026-12-11
 
 - feat(drain): 新增优雅排水子包——在途集合收敛 + 预算强杀 + ctx 脱钩三合一（自 goagent-kernel drain 包整体上抛，kernel#662；负值=关闭排水不归一、无期限 ctx 按预算自建兜底期限、二次取消与预算到点 cause 分流三组语义钉子随迁；与 loop/async.DetachedContext/budget/core-lifecycle.Manager 划界互不覆盖；api-lifecycle 登记 Experimental since v0.47.0；依赖面 +oekit/logx）（#476）
