@@ -1,6 +1,6 @@
 // Package drain 优雅排水：计划内重启的零孤儿收刀。
 //
-// 生命周期: Experimental（v0.46.0 定级）——本包仍会改、删、拆，不承诺任何
+// 生命周期: Experimental（v0.47.0 定级）——本包仍会改、删、拆，不承诺任何
 // 兼容，升级风险自负。
 //
 // 自 goagent-kernel 的 drain 包整体上抛归位（concurrency#476 / kernel#662；

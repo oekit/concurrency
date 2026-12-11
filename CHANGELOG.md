@@ -1,3 +1,9 @@
+## [v0.47.0] — 2026-12-11
+
+- feat(drain): 新增优雅排水子包——在途集合收敛 + 预算强杀 + ctx 脱钩三合一（自 goagent-kernel drain 包整体上抛，kernel#662；负值=关闭排水不归一、无期限 ctx 按预算自建兜底期限、二次取消与预算到点 cause 分流三组语义钉子随迁；与 loop/async.DetachedContext/budget/core-lifecycle.Manager 划界互不覆盖；api-lifecycle 登记 Experimental since v0.47.0；依赖面 +oekit/logx）（#476）
+
+关联问题单：concurrency#476。
+
 ## [v0.46.0] — 2026-12-11
 
 - feat(loop): 补退避节奏——Config.Backoff + Backoff 序列（Initial×Factor^n、Max 封顶、可注入抖动源；失败=轮次 panic 收编、成功=正常返回且退避重置回 Initial；与 Interval 同设判非法配置构造期 fail-fast）（#466）
@@ -6,10 +12,9 @@
 - feat(async): 补 Runner 实例形态的 fn-error 上报——Runner.GoSafeWithErr/GoSafeWithContext/RunSafeWithErr（错误进实例 handler，不进全局 handler）（#469）
 - feat(async): PanicError.As 单向互认 pkg/errors.PanicError——跨载体 errors.As 可互认（Error() 文案差异须走 api-lifecycle 降级流程，另案）（#470）
 - feat(syncx): 补 KeyedGate 的 Len/Delete 观测回收口——空闲档可删、有在途持有者或在途取名时拒删（保证同键不超发）（#471）
-- feat(drain): 新增优雅排水子包——在途集合收敛 + 预算强杀 + ctx 脱钩三合一（自 goagent-kernel drain 包整体上抛，kernel#662；负值=关闭排水不归一、无期限 ctx 按预算自建兜底期限、二次取消与预算到点 cause 分流三组语义钉子随迁；与 loop/async.DetachedContext/budget/core-lifecycle.Manager 划界互不覆盖；api-lifecycle 登记 Experimental since v0.46.0；依赖面 +oekit/logx）（#476）
 - docs(retry): Wait 补 pkg/timex.SleepContext 跨仓对账锚点——两侧互加、钉死 d<=0 口径差异与「一侧语义变更须两处同步」；仓内唯一等待原语措辞限定为仓内（#472）
 
-关联问题单：concurrency#466、concurrency#467、concurrency#468、concurrency#469、concurrency#470、concurrency#471、concurrency#472、concurrency#476。
+关联问题单：concurrency#466、concurrency#467、concurrency#468、concurrency#469、concurrency#470、concurrency#471、concurrency#472。
 
 ## [v0.45.0] — 2026-12-09
 
