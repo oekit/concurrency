@@ -431,9 +431,18 @@ func Poll(ctx context.Context, interval, timeout time.Duration, cond func() (boo
 // 并即时停表释放 timer（time.After 的 timer 会挂到 d 到期才释放，无界重试档
 // 长跑下每轮遗留一个、且每轮新分配，#272）。
 //
-// 本包的唯一等待原语：Do/DoValue 的退避等待与 Poll 的轮询间隔共用本实现；
-// 导出（#362）后 poll/loop/async 各处的同款「NewTimer + Stop + select
-// ctx.Done/timer.C」内联 select 也收敛到此，等待原语不再有第二份写法。
+// 本包的**仓内**唯一等待原语：Do/DoValue 的退避等待与 Poll 的轮询间隔共用
+// 本实现；导出（#362）后 poll/loop/async 各处的同款「NewTimer + Stop +
+// select ctx.Done/timer.C」内联 select 也收敛到此，**仓内**等待原语不再有
+// 第二份写法。
+//
+// 跨仓对账锚点（#472）：pkg/timex.SleepContext 是同一份
+// 「NewTimer + defer Stop + select{ctx.Done, timer.C}」形态的**逐字双生**
+// ——pkg 是零内部依赖底座、不能引 concurrency ⇒ 分层所致的合法双份，不是
+// 复制粘贴的破口。两侧**唯一已知差异**是 d<=0 口径：本函数让 timer 即时
+// 触发（ctx 已取消时两个分支同时就绪，select 随机 ⇒ 可能返回 ctx.Err()），
+// 而 timex.SleepContext 在 d<=0 时直接返回 nil、不查 ctx。**一侧语义变更
+// 须两处同步**——这个锚点就是同步的凭据。
 // 典型形态：
 //
 //	if err := retry.Wait(ctx, interval); err != nil {
