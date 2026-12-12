@@ -1,3 +1,11 @@
+## [v0.49.0] — 2026-12-12
+
+- BREAKING：async.PanicError.Error() 文本补 panic 值类型段（panic: <类型>: <值>；Labeled 变体 task=<Task>: panic: <类型>: <值>）——与 org 单源 pkg/errors.PanicError 逐字一致，类型段取自 ValueType()，本仓不自研第二份 %T 规则（concurrency#470）
+- 旧文案形态以 ErrorLegacy() 精确复刻保留一个 minor 兼容期（Deprecated 标记，api-lifecycle.yaml 的 symbols 段登记 since v0.49.0 / remove v0.50.0），到期随 v0.50.0 删除；仍需旧文案的调用方改调 ErrorLegacy()
+- async 包 since 由 v0.44.0 抬到 v0.49.0（本版已公告 BREAKING，自此版起 v0.49.x 线内只允许 additive）；共享契约套件声明 TextIncludesType，类型段被改回 %v 即逐条捕获路径转红
+
+关联问题单：concurrency#470。
+
 ## [v0.48.0] — 2026-12-12
 
 - 新增 async.PanicError.ValueType()——类型信息的程序化读取面转调 org 收编单源（%T 口径，与 pkg/errors 同源）；共享契约套件接入 Checks.ValueType（#470）
