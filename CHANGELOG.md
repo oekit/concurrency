@@ -1,3 +1,9 @@
+## [v0.50.0] — 2026-12-13
+
+- 新增 fairness 加权公平份额选择器（concurrency#496，收编 goagent-kernel#664 的 scheduling.FairPicker）——served_i/w_i 最欠者优先、平局按键字典序、确定性判定面（同权重同账目两次构造序列逐字相同）、换整份重建 NewPickerWithServed 带历史计数、MaxDebt 公平落差观察量、构造期拒绝空集与非正权重（ErrInvalidWeights 哨兵）；公平偏差上界（≤1/权重份）性质判据 + 饿死变异牙齿（kernel#634 判据随迁）；依赖地板 pkg v0.80.1 → v0.82.0
+
+关联问题单：concurrency#496。
+
 ## [v0.49.0] — 2026-12-12
 
 - BREAKING：async.PanicError.Error() 文本补 panic 值类型段（panic: <类型>: <值>；Labeled 变体 task=<Task>: panic: <类型>: <值>）——与 org 单源 pkg/errors.PanicError 逐字一致，类型段取自 ValueType()，本仓不自研第二份 %T 规则（concurrency#470）
