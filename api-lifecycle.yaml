@@ -77,6 +77,10 @@ packages:
     level: Experimental
     since: v0.44.0
     reason: 扇出原语——Option 更名 MapOption 那轮 breaking 已完成，但错误聚合语义随场景仍在长，实测跨仓消费方 2 个仓（2 处 import；oagentkit-llm 1 处、oagentkit-mcpkit 1 处）。
+  - pkg: fairness
+    level: Experimental
+    since: v0.50.0
+    reason: 加权公平份额选择器（served/w 最欠者优先 + 字典序平局，确定性判定面）——自 goagent-kernel scheduling.FairPicker 上抛（concurrency#496，kernel#664）；kernel 侧判据面已冻结（ADR-0009 转门面条款），本仓初值如实记 Experimental，晋级按 api-compat 惯例走。
   - pkg: gopool
     level: Experimental
     since: v0.44.0
