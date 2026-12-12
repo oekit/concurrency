@@ -20,8 +20,10 @@ import (
 //
 // ⚠️ v0.49.0 的文案变更属**可观测语义 breaking**（BREAKING，CHANGELOG 有
 // 公告）：旧形态不带类型段，按 panic 文案做匹配的调用方（如正则
-// `panic: (\w+)`）会失配。兼容期出口见 [PanicError.ErrorLegacy]
-// （旧形态精确复刻，保留一个 minor，v0.50.0 删除）。
+// `panic: (\w+)`）会失配。旧形态的兼容期出口 [PanicError.ErrorLegacy]
+// 已在 v0.51.0 按 remove 期限删除（v0.49.0 公告过一个 minor 的兼容期，
+// remove 期限 v0.50.0 到期即删）；仍按旧文案匹配的调用方须把匹配逻辑迁到
+// 类型段上（[PanicError.ValueType]）。
 //
 // 与 org panic 收编单源（pkg/errors.PanicError，#381）的分工：捕获与转换
 // 全部走 pkg errors.Recovered（全矩阵唯一实现——nil 判定、栈采集、error
@@ -74,7 +76,7 @@ func (e *PanicError) Unwrap() error {
 //
 // 文案口径（v0.49.0 起两族一致）：async 的 Error() 文本与 pkg 载体的
 // "panic: <类型>: <值>" 逐字相同——本载体不再丢类型信息（#470 文案面）。
-// 旧文案形态以 [PanicError.ErrorLegacy] 保留一个 minor 兼容期。
+// 旧文案形态的兼容期出口 [PanicError.ErrorLegacy] 已于 v0.51.0 删除。
 func (e *PanicError) As(target any) bool {
 	if t, ok := target.(**pkgerrors.PanicError); ok {
 		*t = &pkgerrors.PanicError{Value: e.Value, Stack: e.Stack}
@@ -100,23 +102,6 @@ func (e *PanicError) As(target any) bool {
 func (e *PanicError) ValueType() string {
 	carrier := pkgerrors.PanicError{Value: e.Value}
 	return carrier.ValueType()
-}
-
-// ErrorLegacy 返回 **v0.49.0 之前**的旧文案形态（不带类型段）。
-//
-// Deprecated: 旧文案形态的兼容期出口，**v0.50.0 删除**。新代码用
-// [PanicError.Error]（类型段恒在场，且与 org 单源 pkg/errors.PanicError
-// 逐字一致）；仍在按旧文案匹配日志的调用方，在兼容期内改用本方法并把
-// 自己的匹配逻辑迁到类型段上。
-//
-// 本方法是 v0.49.0 之前文案的**精确复刻**（"panic: <值>"；Labeled 变体
-// "task=<Task>: panic: <值>"），不是新文案的别名——兼容期出口给的是旧形态
-// 本身，调用方拿到的文本与升级前逐字相同。
-func (e *PanicError) ErrorLegacy() string {
-	if e.Task != "" {
-		return fmt.Sprintf("task=%s: panic: %v", e.Task, e.Value)
-	}
-	return fmt.Sprintf("panic: %v", e.Value)
 }
 
 // NewPanicError 供包内其他收编点（syncx.FanInErr 逐槽、singleflight waiter）
