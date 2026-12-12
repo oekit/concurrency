@@ -14,8 +14,14 @@ import (
 // 用 errors.As 即可区分「panic 失败」与「业务错误」，拿到原始 payload 与栈，
 // 再按自己的 logger 补挂领域上下文后决定降级或透传。
 //
-// Error() 文案与历史实现一致（"panic: <Value>"；Labeled 变体
-// "task=<Task>: panic: <Value>"），现有字符串匹配零破坏。
+// Error() 文案**类型段恒在场**（v0.49.0 起）："panic: <类型>: <值>"
+// （Labeled 变体 "task=<Task>: panic: <类型>: <值>"）——与 org 单源
+// pkg/errors.PanicError 的文案**逐字一致**，两族载体不再分叉。
+//
+// ⚠️ v0.49.0 的文案变更属**可观测语义 breaking**（BREAKING，CHANGELOG 有
+// 公告）：旧形态不带类型段，按 panic 文案做匹配的调用方（如正则
+// `panic: (\w+)`）会失配。兼容期出口见 [PanicError.ErrorLegacy]
+// （旧形态精确复刻，保留一个 minor，v0.50.0 删除）。
 //
 // 与 org panic 收编单源（pkg/errors.PanicError，#381）的分工：捕获与转换
 // 全部走 pkg errors.Recovered（全矩阵唯一实现——nil 判定、栈采集、error
@@ -33,9 +39,9 @@ type PanicError struct {
 
 func (e *PanicError) Error() string {
 	if e.Task != "" {
-		return fmt.Sprintf("task=%s: panic: %v", e.Task, e.Value)
+		return fmt.Sprintf("task=%s: panic: %s: %v", e.Task, e.ValueType(), e.Value)
 	}
-	return fmt.Sprintf("panic: %v", e.Value)
+	return fmt.Sprintf("panic: %s: %v", e.ValueType(), e.Value)
 }
 
 // Unwrap 返回 panic 值中的 error（panic 值不是 error 时返回 nil）（#267）：
@@ -66,8 +72,9 @@ func (e *PanicError) Unwrap() error {
 // *pkgerrors.PanicError 无法反向认本仓载体（那需要 pkg 引 concurrency，
 // 破红线）。本仓引 pkg 是允许的方向边。
 //
-// 文案差异（async 的 Error() 不带 %T 类型段）本轮**不改**——那是对 Stable
-// 包可观测语义的破坏性变更，须走 api-lifecycle 的降级 + 公告流程（另案）。
+// 文案口径（v0.49.0 起两族一致）：async 的 Error() 文本与 pkg 载体的
+// "panic: <类型>: <值>" 逐字相同——本载体不再丢类型信息（#470 文案面）。
+// 旧文案形态以 [PanicError.ErrorLegacy] 保留一个 minor 兼容期。
 func (e *PanicError) As(target any) bool {
 	if t, ok := target.(**pkgerrors.PanicError); ok {
 		*t = &pkgerrors.PanicError{Value: e.Value, Stack: e.Stack}
@@ -88,11 +95,28 @@ func (e *PanicError) As(target any) bool {
 // （v0.79.0 起），本仓载体是兼容载体，转调之，不自研第二份 %T 口径——
 // 两族载体各写一份规则正是 #470 指出的漂移形态。
 //
-// 本方法**不改既有文案**：Error() 文案是否补类型段是对 Stable 包可观测语义
-// 的破坏性变更，须走 api-lifecycle 的降级 + 公告流程（另案，见 #470）。
+// 本方法与 [PanicError.Error] 的类型段同源：Error() 的 %T 段直接取自
+// 本方法（转调 pkg 单源），两处永不各写一份 %T 规则（#470 文案面）。
 func (e *PanicError) ValueType() string {
 	carrier := pkgerrors.PanicError{Value: e.Value}
 	return carrier.ValueType()
+}
+
+// ErrorLegacy 返回 **v0.49.0 之前**的旧文案形态（不带类型段）。
+//
+// Deprecated: 旧文案形态的兼容期出口，**v0.50.0 删除**。新代码用
+// [PanicError.Error]（类型段恒在场，且与 org 单源 pkg/errors.PanicError
+// 逐字一致）；仍在按旧文案匹配日志的调用方，在兼容期内改用本方法并把
+// 自己的匹配逻辑迁到类型段上。
+//
+// 本方法是 v0.49.0 之前文案的**精确复刻**（"panic: <值>"；Labeled 变体
+// "task=<Task>: panic: <值>"），不是新文案的别名——兼容期出口给的是旧形态
+// 本身，调用方拿到的文本与升级前逐字相同。
+func (e *PanicError) ErrorLegacy() string {
+	if e.Task != "" {
+		return fmt.Sprintf("task=%s: panic: %v", e.Task, e.Value)
+	}
+	return fmt.Sprintf("panic: %v", e.Value)
 }
 
 // NewPanicError 供包内其他收编点（syncx.FanInErr 逐槽、singleflight waiter）

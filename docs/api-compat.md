@@ -12,7 +12,7 @@
 ## 为什么要机器可判
 
 本仓发版历史里已有多轮 BREAKING：`ratelimit` 的 `Wait(ctx)` 接口启用与 `Close(ctx) error`
-对齐、`async` 的 `PanicHandler` 签名统一、`fanout` 的 `Option` 更名 `MapOption`、
+对齐、`async` 的 `PanicHandler` 签名统一、`async` 的 `PanicError.Error()` 补 %T 类型段（v0.49.0，旧形态以 `ErrorLegacy` 保留一个 minor 兼容期）、`fanout` 的 `Option` 更名 `MapOption`、
 `retry` 的 `Config.Delay` 负值 panic、`syncx` 的 `Slot.Panicked` 字段删除……
 每次都靠单篇 CHANGELOG 承担全部迁移说明——**没有机器可判的机制**，意味着
 「文档里写了但代码里没改」没有任何信号。
@@ -77,7 +77,7 @@ breaking = 改已有导出符号的签名 / 改可观测语义 / 改默认值 / 
 - 删除动作本身必须走 BREAKING + CHANGELOG；
 - 退出路径 = 删符号 + 同步移除登记，**不允许只改 `remove` 续期**。
 
-本仓当前无符号级退役登记（`symbols` 段为空）——各包均未使用 `// Deprecated:` 标记。
+本仓当前有 1 条符号级退役登记：`async.PanicError.ErrorLegacy`（`since: v0.49.0` / `remove: v0.50.0`）——v0.49.0 的 `Error()` 文案补 %T 类型段是 Stable 包的跨 minor 可观测语义变更，旧文案形态以该符号保留**一个 minor 的兼容期**，到期（v0.50.0）随删除动作走 BREAKING + CHANGELOG；退出路径 = 删符号 + 同步移除登记。
 
 ## 门禁怎么跑
 

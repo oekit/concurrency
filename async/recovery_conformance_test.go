@@ -158,6 +158,10 @@ func TestPanicErrorConformance(t *testing.T) {
 			var pe *async.PanicError
 			return errors.As(err, &pe)
 		},
+		// 类型段承诺（v0.49.0 起，#470 文案面）：本仓载体的 Error() 文本恒含
+		// panic 值类型（%T），与 org 单源 pkg/errors.PanicError 逐字一致——
+		// 声明后由共享契约套件逐条捕获路径断言，类型段被改回 %v 即套件转红。
+		TextIncludesType: true,
 		// 类型信息读取面（#470）：本仓载体提供 ValueType()，口径与 org 收编
 		// 单源同源（%T），且穿透 %w 包装保持一致——由共享契约套件断言。
 		ValueType: func(err error) string {

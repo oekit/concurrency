@@ -51,8 +51,8 @@ version: 1
 packages:
   - pkg: async
     level: Stable
-    since: v0.44.0
-    reason: goroutine 启动面（GoSafe/GoWithContext/Spawn/RunSafeCtx 家族）——全矩阵并发原语的公共入口，PanicHandler 签名统一那轮 breaking 已完成对外公告，判据面此后冻结。实测跨仓消费方 27 个仓（128 处 import；yi-goagent-kernel 26 处、yi-argus-service 19 处、yi-goagent-runtime 10 处、oagentkit-llm 8 处、bootstrap 7 处）。
+    since: v0.49.0
+    reason: goroutine 启动面（GoSafe/GoWithContext/Spawn/RunSafeCtx 家族）——全矩阵并发原语的公共入口，PanicHandler 签名统一那轮 breaking 已完成对外公告，判据面此后冻结。实测跨仓消费方 27 个仓（128 处 import；yi-goagent-kernel 26 处、yi-argus-service 19 处、yi-goagent-runtime 10 处、oagentkit-llm 8 处、bootstrap 7 处）。v0.49.0 起 Error() 文案补 %T 类型段（与 org 单源 pkg/errors.PanicError 逐字一致）——该轮可观测语义 breaking 已完成对外公告（CHANGELOG BREAKING 段），旧文案形态以 ErrorLegacy 保留一个 minor 兼容期（v0.50.0 删除），判据面此后冻结。
   - pkg: async/supervisor
     level: Experimental
     since: v0.44.0
@@ -137,3 +137,16 @@ packages:
     level: Experimental
     since: v0.44.0
     reason: 滑动窗口计数——实现面小且仍在长，实测跨仓消费方 0 个（仓内自用为主）。
+
+# ── symbol 级退役登记（v0.49.0 起）──
+# 与 packages 段的分工：packages 给包定级（level 必填）；symbols 段只登记
+# **单个符号的退役**——源码里有 // Deprecated: 标记就必须在此注册移除计划
+# （since/remove/reason/replacement 四件套），门禁双向判：标记↔登记缺一即红。
+# 不设 level：// Deprecated: 标记本身就是退役信号，两处设 = 两个事实源。
+symbols:
+  - pkg: async
+    symbol: ErrorLegacy
+    since: v0.49.0
+    remove: v0.50.0
+    reason: async.PanicError.Error() 自 v0.49.0 起补 %T 类型段（与 org 单源 pkg/errors.PanicError 逐字一致）——旧文案形态不带类型段，按旧文案匹配日志的调用方需要一条过渡出口。本符号是旧形态的**精确复刻**，保留一个 minor 兼容期（v0.50.0 到期删除，到期未删即门禁判红）。迁移路径：改用 PanicError.Error（类型段恒在场），并把匹配逻辑迁到类型段上。
+    replacement: github.com/oekit/concurrency/async.PanicError

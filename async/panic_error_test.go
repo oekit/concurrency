@@ -11,11 +11,11 @@ import (
 
 func TestPanicError_ErrorText(t *testing.T) {
 	pe := &async.PanicError{Value: "boom"}
-	if got := pe.Error(); got != "panic: boom" {
-		t.Fatalf("Error() = %q, want %q", got, "panic: boom")
+	if got := pe.Error(); got != "panic: string: boom" {
+		t.Fatalf("Error() = %q, want %q", got, "panic: string: boom")
 	}
 	labeled := &async.PanicError{Value: "boom", Task: "janitor"}
-	if got := labeled.Error(); got != "task=janitor: panic: boom" {
+	if got := labeled.Error(); got != "task=janitor: panic: string: boom" {
 		t.Fatalf("Error() labeled = %q", got)
 	}
 }
@@ -34,8 +34,8 @@ func TestRunSafeErr_TypedPanicError(t *testing.T) {
 	if len(pe.Stack) == 0 || !strings.Contains(string(pe.Stack), "goroutine") {
 		t.Fatal("Stack missing")
 	}
-	// Error() 文案与旧实现一致（现有字符串匹配零破坏）
-	if !strings.HasPrefix(err.Error(), "panic: boom-payload") {
+	// Error() 文案含类型段（v0.49.0 起，#470 文案面）
+	if !strings.HasPrefix(err.Error(), "panic: string: boom-payload") {
 		t.Fatalf("Error() = %q", err.Error())
 	}
 }
@@ -58,7 +58,7 @@ func TestRunSafeRetLabeled_TypedPanicError(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Task != "worker-1" || pe.Value != "oom" {
 		t.Fatalf("err = %v, want *PanicError(task=worker-1)", err)
 	}
-	if got := pe.Error(); got != "task=worker-1: panic: oom" {
+	if got := pe.Error(); got != "task=worker-1: panic: string: oom" {
 		t.Fatalf("Error() = %q", got)
 	}
 }
