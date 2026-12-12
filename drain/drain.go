@@ -94,11 +94,13 @@ func Drain(ctx context.Context, t Turns, budget DrainBudget) {
 		msgGlobal, budget)
 }
 
-// DetachCtx 轮 ctx 与根 ctx 取消脱钩：值保留、取消传播切断。
-// budget < 0 时原样返回（未脱钩=存量语义）。
+// DetachCtx 轮 ctx 与根 ctx 取消脱钩：取消与值保留，取消传播切断；
+// **入参 Deadline 不保留**（context.WithoutCancel 契约：返回 no Deadline），
+// 需要超时请在脱钩后用 context.WithTimeout 重建。budget < 0 时原样返回
+// （未脱钩=存量语义，此时入参 Deadline 当然还在）。
 //
-// 脱钩后**必须**仍有一条取消通路兜底（轮内超时 / Drain 的强制收刀），
-// 否则轮会真的泄漏——这是本包唯一危险的使用前提。
+// 脱钩后**必须**仍有一条取消通路兜底（脱钩后重建的轮内超时 / Drain 的
+// 强制收刀），否则轮会真的泄漏——这是本包唯一危险的使用前提。
 func DetachCtx(ctx context.Context, budget DrainBudget) context.Context {
 	if budget < 0 {
 		return ctx
