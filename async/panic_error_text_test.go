@@ -1,6 +1,7 @@
 package async_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -33,19 +34,15 @@ func TestPanicError_ErrorIncludesTypeSegment(t *testing.T) {
 	}
 }
 
-// TestPanicError_ErrorLegacy_KeepsOldText 钉兼容期出口：旧文案形态在 v0.50.0
-// 前仍可达（一个 minor 的兼容期），且与 v0.49.0 之前的历史实现逐字一致。
-func TestPanicError_ErrorLegacy_KeepsOldText(t *testing.T) {
-	pe := &async.PanicError{Value: "boom"}
-	if got, want := pe.ErrorLegacy(), "panic: boom"; got != want {
-		t.Fatalf("ErrorLegacy() = %q, want %q", got, want)
-	}
-	labeled := &async.PanicError{Value: "boom", Task: "janitor"}
-	if got, want := labeled.ErrorLegacy(), "task=janitor: panic: boom"; got != want {
-		t.Fatalf("labeled ErrorLegacy() = %q, want %q", got, want)
-	}
-	// 旧形态**不得**含类型段——兼容期出口是旧文案的精确复刻，不是新文案的别名
-	if strings.Contains(pe.ErrorLegacy(), pe.ValueType()) {
-		t.Fatalf("ErrorLegacy() = %q 含类型段 %q——旧形态必须逐字复刻", pe.ErrorLegacy(), pe.ValueType())
+// TestPanicError_ErrorLegacy_Removed 钉 v0.51.0 的兼容期出口删除（concurrency#504）：
+// ErrorLegacy() 的退役登记 remove 期限是 v0.50.0，v0.51.0 已按门禁契约
+// 「删符号 + 删登记」完成退出 ⇒ 符号不得复活。
+//
+// 为什么用反射而不是直接调用：直接调用在符号还在时编译通过、符号删掉后
+// **用例也一起编译失败** ⇒ 钉不住任何东西（符号一删，用例就消失，回归时
+// 没人提醒）。反射断言「方法集里没有它」才在符号被复活时转红。
+func TestPanicError_ErrorLegacy_Removed(t *testing.T) {
+	if _, ok := reflect.TypeOf(&async.PanicError{}).MethodByName("ErrorLegacy"); ok {
+		t.Fatal("*async.PanicError 仍有 ErrorLegacy 方法——兼容期出口已于 v0.51.0 按 remove 期限删除")
 	}
 }
