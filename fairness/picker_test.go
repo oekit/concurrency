@@ -21,7 +21,7 @@ func TestPickerEqualWeightsRoundRobin(t *testing.T) {
 	}
 	// 等权重：连续 3 轮必须严格轮转（公平判据最硬的形态）。
 	want := []string{"node-a", "node-b", "node-c", "node-a", "node-b", "node-c"}
-	var got []string
+	got := make([]string, 0, len(want))
 	for range len(want) {
 		k := p.Pick()
 		got = append(got, k)
