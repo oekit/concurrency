@@ -1,3 +1,11 @@
+## [v0.51.0] — 2026-12-13
+
+- BREAKING：删除 async.PanicError.ErrorLegacy()——v0.49.0 公告的旧文案形态兼容期出口（api-lifecycle.yaml 的 symbols 段登记 since v0.49.0 / remove v0.50.0）到期未删，v0.51.0 按门禁契约「删符号 + 删登记」完成退出；影响面：矩阵内外逐仓扫 *.go 引用零调用，async 包消费面 27 仓 128 处 import 均不碰该符号；迁移路径按登记的 replacement 字段改用 PanicError.Error（类型段恒在场）并把匹配逻辑迁到类型段上（concurrency#504）
+- async 包 since 由 v0.49.0 抬到 v0.51.0（口径书 §二单一复算公式：breaking 版即当前最新已发布 tag 时 since 记为该新版本号），reason 同步记本次退出；自此版起 v0.51.x 线内只允许 additive（concurrency#504）
+- docs：README 核心能力表 / docs/api-compat.md 移除纪律段 / api-lifecycle.yaml 三处承诺同步（真相源对齐，登记与 // Deprecated: 标记同处同灭）（concurrency#504）
+
+关联问题单：concurrency#504。
+
 ## [v0.50.0] — 2026-12-13
 
 - 新增 fairness 加权公平份额选择器（concurrency#496，收编 goagent-kernel#664 的 scheduling.FairPicker）——served_i/w_i 最欠者优先、平局按键字典序、确定性判定面（同权重同账目两次构造序列逐字相同）、换整份重建 NewPickerWithServed 带历史计数、MaxDebt 公平落差观察量、构造期拒绝空集与非正权重（ErrInvalidWeights 哨兵）；公平偏差上界（≤1/权重份）性质判据 + 饿死变异牙齿（kernel#634 判据随迁）；依赖地板 pkg v0.80.1 → v0.82.0
