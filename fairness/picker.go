@@ -43,22 +43,29 @@ func NewPicker(weights map[string]int) (*Picker, error) {
 // （权重变更换整份时保留历史公平性）。
 //
 // served 里的未知键忽略（参与者已撤出），已登记但缺计数的按 0 起。
+//
+// 权重表在构造期**拷贝**（与 Served() 返回快照同一纪律）：调用方事后改写
+// 自己的 map 不得影响已建成的选择器——那会绕过构造期校验（改出 0/负权重
+// 即出现「永远最欠」的份额口径失真，Pick 的除法也可能出现 0 权参与者），
+// 破坏「构造后权重不可变」的包级不变量。
 func NewPickerWithServed(weights map[string]int, served map[string]uint64) (*Picker, error) {
 	if len(weights) == 0 {
 		return nil, ErrInvalidWeights
 	}
 	keys := make([]string, 0, len(weights))
+	copied := make(map[string]int, len(weights))
 	for k, w := range weights {
 		if w <= 0 {
 			// 哨兵身份不走丢（errors.Is 可判），文案带上具体键值让配错一眼可见。
 			return nil, fmt.Errorf("%w（键 %s 实得 %d）", ErrInvalidWeights, k, w)
 		}
 		keys = append(keys, k)
+		copied[k] = w
 	}
 	slices.Sort(keys) // 确定性遍历序：平局裁决不依赖 map 顺序
 	p := &Picker{
 		keys:    keys,
-		weights: weights,
+		weights: copied,
 		served:  make(map[string]uint64, len(weights)),
 	}
 	for _, k := range keys {

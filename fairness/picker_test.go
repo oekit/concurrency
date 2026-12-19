@@ -209,3 +209,29 @@ func TestFairShareJudgmentCatchesStarvation(t *testing.T) {
 	}
 	t.Logf("饿死变异命中判据：%s", v)
 }
+
+// TestPickerWeightsCopyIsolatedFromCaller 构造期权重表拷贝：调用方事后改写
+// 自己的 map 不得影响已建成的选择器——否则构造期的 0/负权重校验可被
+// 事后绕过（Pick 除法失真），违反「构造后权重不可变」的包级不变量。
+func TestPickerWeightsCopyIsolatedFromCaller(t *testing.T) {
+	weights := map[string]int{"alpha": 1, "beta": 1}
+	p, err := NewPicker(weights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weights["alpha"] = 0  // 事后改出 0 权
+	weights["gamma"] = -3 // 事后加入负权新键
+	for range 4 {
+		k := p.Pick()
+		if k == "gamma" {
+			t.Fatalf("事后塞入的负权键 %q 不得被选中", k)
+		}
+		p.Record(k)
+	}
+	// alpha/beta 等权轮转不得被改写打断（若 weights 被共享，alpha 份额
+	// 口径失真，4 轮后 alpha 会落后或领先 beta 超过 1 份）。
+	snap := p.Served()
+	if snap["alpha"] != 2 || snap["beta"] != 2 {
+		t.Fatalf("等权轮转被调用方事后改写打断：%v", snap)
+	}
+}
