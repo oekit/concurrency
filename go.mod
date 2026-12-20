@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/oekit/pkg v0.84.0
-	golang.org/x/time v0.14.0
+	golang.org/x/time v0.16.0
 )
 
 require github.com/oekit/logx v0.15.1
