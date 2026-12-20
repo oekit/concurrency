@@ -41,6 +41,10 @@
 - 导出符号 PascalCase + godoc 注释；包文档放 doc.go
 - Option 非法值总则：① 构造期非法值 fail-fast（panic 或返回 error，同仓内保持一致）；
   ② nil 参数 = 显式回退默认值，不算非法；③ 运行期不可恢复错误显式上抛，不静默
+- 构造期形态细则（2026-12-20 盘点波收口，#520）：**构造器有 error 通道则返回
+  error、无 error 通道则 panic**（ratelimit/timewheel/batch/supervisor 等全仓
+  panic 形态为准）；fairness.NewPicker 的 error 形态为**历史豁免**（首个公开
+  API 已定形，不回改）——新构造器不得再各选各的
 
 ### 超时默认值
 - 探测类 ≤10s、治理类 ≤60s、后台任务 ≤10min；跨区间取值须在包文档声明理由

@@ -549,3 +549,46 @@ func TestPromiseSettleIdempotent(t *testing.T) {
 		t.Errorf("flying = %d, want 0(重复 Pass 不再推负)", got)
 	}
 }
+
+// ---- #520：CPU 采样失败可观测（CPUSampleFailures + warn-once） ----
+
+// TestShedder_CPUSampleFailures_Counted 钉住 #520：注入恒错源时 fail-open
+// 语义不变（恒放行），但每次采样失败必须进 CPUSampleFailures 计数——
+// 「降载器看着在岗、实际恒盲」此前零信号，现在非零可告警。
+func TestShedder_CPUSampleFailures_Counted(t *testing.T) {
+	boom := errors.New("proc missing")
+	stub := &cpuStub{err: boom}
+	useCPUStub(t, stub)
+	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
+	as := newTestShedder(t, clock, stub)
+
+	before := CPUSampleFailures()
+	ctx := context.Background()
+	for range 10 {
+		if _, err := as.Allow(ctx); err != nil {
+			t.Fatalf("error source must fail open, got err %v", err)
+		}
+	}
+	if got := CPUSampleFailures() - before; got < 10 {
+		t.Fatalf("CPUSampleFailures delta = %d, want >= 10（每次 Allow 一次采样失败）", got)
+	}
+}
+
+// TestRefreshCPUUsage_CountsFailures 钉住缺省管线的失败留痕：read 出错的
+// 采样计一次数并按 0 参与 EMA（fail-open 不变）；成功路径不计数。
+func TestRefreshCPUUsage_CountsFailures(t *testing.T) {
+	boom := errors.New("cgroup gone")
+	before := CPUSampleFailures()
+	if next := refreshCPUUsage(func() (int64, error) { return 0, boom }); next != 0 {
+		t.Fatalf("failed sample must feed 0 into the EMA, got %d", next)
+	}
+	if got := CPUSampleFailures() - before; got != 1 {
+		t.Fatalf("CPUSampleFailures delta = %d, want 1", got)
+	}
+	if next := refreshCPUUsage(func() (int64, error) { return 500, nil }); next != 25 {
+		t.Fatalf("0*0.95 + 500*0.05 = 25, got %d", next)
+	}
+	if got := CPUSampleFailures() - before; got != 1 {
+		t.Fatalf("success path must not count, delta = %d, want still 1", got)
+	}
+}
