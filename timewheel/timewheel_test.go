@@ -512,7 +512,7 @@ func TestTimingWheel_ExecutorGoPool(t *testing.T) {
 
 	tw := NewTimingWheel(10*time.Millisecond, 4,
 		WithWheelTicker(func(time.Duration) Ticker { return tk }),
-		WithWheelTaskExecutor(pool.Go))
+		WithWheelTaskExecutor(func(task func()) { _ = pool.Go(task) }))
 	t.Cleanup(func() { _ = tw.Close(context.Background()) })
 
 	executed, done := executedCh()

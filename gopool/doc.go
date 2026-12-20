@@ -1,6 +1,9 @@
 // Package gopool 自适应 goroutine 池：任务入队后按需惰性拉起 worker，
-// 队列积压时扩容、空闲 worker 按 WorkerMaxAge 老化退出、队列满时回退为
-// 直接 `go`（不阻塞调用方、不丢任务），全程 panic 被 recover。
+// 队列积压时扩容、空闲 worker 按 WorkerMaxAge 老化退出；队列满时按
+// OverflowPolicy 处置——缺省 bypass 回退为直接 `go`（不阻塞调用方、不丢
+// 任务，goroutine 无上界的事实经 Overflows 计数可观测），显式 opt-in
+// reject（返回 ErrQueueFull）/ callback（OnOverflow 回调接管）后池保护
+// 不再被架空（#520）。全程 panic 被 recover。
 //
 // 与 async.GoSafe 的分工：GoSafe 每次调用起一个一次性 goroutine（并发上限
 // 即调用方自控），适合低频后台任务；gopool 面向高频、突发的大批量任务，

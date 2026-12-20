@@ -2,6 +2,7 @@ package gopool
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -356,4 +357,180 @@ func TestNewPool_MultipleOpts(t *testing.T) {
 		t.Errorf("TaskChanBuffer = %d, want 64（opts[2] 覆盖 opts[0]）", p.opt.TaskChanBuffer)
 	}
 	p.Close(context.Background())
+}
+
+// ---- #520：OverflowPolicy（bypass 缺省 / reject / callback） ----
+
+// saturateOverflow 把池灌到「队列满」的确定状态：MaxIdleWorkers=1 的池，
+// gate 任务占住唯一 worker（经 CtxGo 正常路径），队列槽位用白盒直塞填满
+// （与 TestPool_AgedWorkerExitDrainsBacklog 同手法，绕开 spawn 竞态）。
+// 返回 (pool, release)；release 放行 gate，随后的 Close 排空全部记账。
+func saturateOverflow(t *testing.T, opts PoolOption) (*Pool, func()) {
+	t.Helper()
+	if opts.MaxIdleWorkers != 1 {
+		t.Fatalf("saturateOverflow requires MaxIdleWorkers=1, got %d", opts.MaxIdleWorkers)
+	}
+	p := NewPool("overflow", opts)
+	started := make(chan struct{})
+	releaseGate := make(chan struct{})
+	if err := p.Go(func() {
+		close(started)
+		<-releaseGate
+	}); err != nil {
+		t.Fatalf("gate rejected before saturation: %v", err)
+	}
+	<-started // 唯一 worker 已被 gate 占住
+
+	// 白盒填满队列：wg 配对 Add（消费侧 runTask 归减），f 为 no-op
+	const fill = 4
+	p.wg.Add(fill)
+	for range fill {
+		p.tasks <- task{ctx: context.Background(), f: func() {}}
+	}
+	// release 幂等：测试体与 Cleanup 都会调用（release 后 Close 排空）
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseGate) }) }
+	t.Cleanup(release)
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	t.Cleanup(func() { _ = p.Close(closeCtx) })
+	return p, release
+}
+
+// TestPool_OverflowBypassDefault 钉住缺省语义不变：队列满回退直跑（任务
+// 不丢）、提交口恒 nil；队列满事件进 Overflows 计数（缺省从「无信号」变
+// 「非零可告警」，行为不变是本波红线）。
+func TestPool_OverflowBypassDefault(t *testing.T) {
+	p, release := saturateOverflow(t, PoolOption{MaxIdleWorkers: 1, TaskChanBuffer: 4})
+
+	executed := make(chan struct{}, 1)
+	if err := p.Go(func() { executed <- struct{}{} }); err != nil {
+		t.Fatalf("bypass submit must succeed (default policy), got err %v", err)
+	}
+	if got := p.Overflows(); got != 1 {
+		t.Fatalf("Overflows = %d, want 1（白盒填满 4 槽后本次必溢出）", got)
+	}
+	release()
+	select {
+	case <-executed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bypassed task was never executed")
+	}
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// TestPool_OverflowReject 钉住 reject 策略：队列满拒绝执行、返回
+// ErrQueueFull（errors.Is 可判，供 breaker/shedding 组合降级）；被拒任务
+// 永不执行；wg 记账闭合（Close 排空不受悬挂计数拖死）。
+func TestPool_OverflowReject(t *testing.T) {
+	p, release := saturateOverflow(t, PoolOption{MaxIdleWorkers: 1, TaskChanBuffer: 4, OverflowPolicy: OverflowReject})
+
+	rejectedRan := false
+	err := p.Go(func() { rejectedRan = true })
+	if !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("overflow submit err = %v, want ErrQueueFull", err)
+	}
+	if got := p.Overflows(); got != 1 {
+		t.Fatalf("Overflows = %d, want 1", got)
+	}
+	release()
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatalf("Close after reject must drain cleanly (no suspended wg), got %v", err)
+	}
+	if rejectedRan {
+		t.Fatal("rejected task must never be executed")
+	}
+}
+
+// TestPool_OverflowCallback 钉住 callback 策略：队列满时 OnOverflow 在提交
+// 方路径收到 (ctx, f)，池不执行任务，提交口返回 ErrQueueFull（「未入池」
+// 口径）；处置权在回调——测试侧手动执行收到的 f 验证移交完整。
+func TestPool_OverflowCallback(t *testing.T) {
+	type captured struct {
+		ctx context.Context
+		f   func()
+	}
+	ch := make(chan captured, 1)
+	p, release := saturateOverflow(t, PoolOption{
+		MaxIdleWorkers: 1,
+		TaskChanBuffer: 4,
+		OverflowPolicy: OverflowCallback,
+		OnOverflow: func(ctx context.Context, f func()) {
+			ch <- captured{ctx: ctx, f: f}
+		},
+	})
+
+	executed := false
+	type ctxKeyT struct{}
+	ctxKey := context.WithValue(context.Background(), ctxKeyT{}, "v")
+	err := p.CtxGo(ctxKey, func() { executed = true })
+	if !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("overflow submit err = %v, want ErrQueueFull", err)
+	}
+	if executed {
+		t.Fatal("pool must not execute a callback-policy overflowed task")
+	}
+	release()
+
+	select {
+	case got := <-ch:
+		if got.ctx != ctxKey {
+			t.Fatal("OnOverflow did not receive the submit ctx")
+		}
+		got.f() // 处置权在回调：自行执行收到的任务
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnOverflow was never called")
+	}
+	if !executed {
+		t.Fatal("task handed to OnOverflow lost")
+	}
+	_ = p.Close(context.Background())
+}
+
+// TestNewPool_OverflowValidation 构造期非法值 fail-fast（本仓纪律：无
+// error 通道的构造器 panic）：callback 缺 OnOverflow、未知策略值即 panic。
+func TestNewPool_OverflowValidation(t *testing.T) {
+	assertPanic := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s: expected panic, got none", name)
+			}
+		}()
+		fn()
+	}
+	assertPanic("OverflowCallback without OnOverflow", func() {
+		NewPool("v1", PoolOption{OverflowPolicy: OverflowCallback})
+	})
+	assertPanic("unknown OverflowPolicy", func() {
+		NewPool("v2", PoolOption{OverflowPolicy: OverflowPolicy(99)})
+	})
+	// 合法形态：callback + OnOverflow 构造成功
+	p := NewPool("v3", PoolOption{
+		OverflowPolicy: OverflowCallback,
+		OnOverflow:     func(context.Context, func()) {},
+	})
+	_ = p.Close(context.Background())
+}
+
+// TestPool_ClosedBypassesUnderRejectPolicy Close 后提交走旁路执行是既有
+// 语义，不受显式策略影响（旁路无「队列满」事实，不返回 ErrQueueFull）。
+func TestPool_ClosedBypassesUnderRejectPolicy(t *testing.T) {
+	p := NewPool("closed-reject", PoolOption{OverflowPolicy: OverflowReject})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := p.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	done := make(chan struct{})
+	if err := p.Go(func() { close(done) }); err != nil {
+		t.Fatalf("closed-pool submit must bypass-execute and return nil, got %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closed-pool bypass task was never executed")
+	}
 }

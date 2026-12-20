@@ -243,11 +243,14 @@ func (as *adaptiveShedder) minRt() float64 {
 
 // overloadFactor 返回过载因子 (cpuMax-cpu)/(cpuMax-threshold)，夹在
 // [0.1, 1]：CPU 刚过阈值时约 1（几乎不缩量），越满越小，但无论多满
-// 至少保留 10% 容量。CPU 源错误视为 0（因子取 1，fail-open）。
+// 至少保留 10% 容量。CPU 源错误视为 0（因子取 1，fail-open）——失败
+// 经 recordCPUSampleFailure 留痕（#520）：降载器看着在岗、实际恒盲的
+// 状态必须可查询，不再零信号。
 func (as *adaptiveShedder) overloadFactor() float64 {
 	// as.cpuThreshold 构造时已保证在 (0, cpuMax) 内
 	cpu, err := currentCPUUsage()
 	if err != nil {
+		recordCPUSampleFailure(err)
 		cpu = 0
 	}
 	factor := (cpuMax - float64(cpu)) / (cpuMax - float64(as.cpuThreshold))
@@ -274,7 +277,13 @@ func (as *adaptiveShedder) shouldDrop() bool {
 // 注意 stillHot 可能因冷却期满而复位 droppedRecently——与上游日志路径的
 // 双重求值行为一致，且此时丢弃决策已定，不影响结果。
 func (as *adaptiveShedder) dropMsg() string {
-	cpu, _ := currentCPUUsage()
+	cpu, err := currentCPUUsage()
+	if err != nil {
+		// 此前 `cpu, _ :=` 静默丢弃错误——采样失败同为该看的事件，与
+		// overloadFactor 同口径留痕后按 0 处理（#520）。
+		recordCPUSampleFailure(err)
+		cpu = 0
+	}
 	return fmt.Sprintf(
 		"dropreq, cpu: %d, maxPass: %d, minRt: %.2f, hot: %t, flying: %d, avgFlying: %.2f",
 		cpu, as.maxPass(), as.minRt(), as.stillHot(), as.flying.Load(), as.avgFlyingSnapshot())
@@ -301,10 +310,15 @@ func (as *adaptiveShedder) stillHot() bool {
 }
 
 // systemOverloaded 判断 CPU 是否过载（usage >= threshold），过载时刷新
-// overloadTime 作为冷却期起点。CPU 源错误视为不过载（fail-open）。
+// overloadTime 作为冷却期起点。CPU 源错误视为不过载（fail-open），失败
+// 经 recordCPUSampleFailure 留痕（#520）。
 func (as *adaptiveShedder) systemOverloaded() bool {
 	cpu, err := currentCPUUsage()
-	if err != nil || cpu < as.cpuThreshold {
+	if err != nil {
+		recordCPUSampleFailure(err)
+		return false
+	}
+	if cpu < as.cpuThreshold {
 		return false
 	}
 
@@ -416,7 +430,34 @@ var (
 	cpuUsageVal atomic.Int64
 	// samplerOnce 保证缺省采样 goroutine 全进程至多一个、惰性启动。
 	samplerOnce sync.Once
+	// cpuSampleFailures 累计 CPU 采样失败次数（#520，进程生命周期口径：
+	// 只增不减、无重置）；cpuSampleFailReported 保证首次失败 Warn 一次、
+	// 后续静默计数（对齐 logx StdoutWriteFailures 的 warn-once 纪律——
+	// 高频采样下逐条日志会刷屏，趋势与告警以计数器为准）。
+	cpuSampleFailures     atomic.Uint64
+	cpuSampleFailReported atomic.Bool
 )
+
+// CPUSampleFailures 返回 CPU 采样失败的累计次数（#520）。
+//
+// 排障入口：怀疑「降载器看着在岗、实际恒盲」时先看它——非零说明采样在
+// 失败（缺省管线上 /proc 或 cgroup 不可读、注入源恒错、或平台不支持），
+// 降载此刻按 fail-open 全放行运行，CPU 阈值形同虚设。非 Linux 平台的恒
+// 错误（errCPUUnsupported）也计入——「自动禁用全放行」是文档化意图，但
+// 该事实必须可查询。计数覆盖缺省管线（refreshCPUUsage）与注入源的全部
+// 消费点（overloadFactor/systemOverloaded/dropMsg）。
+func CPUSampleFailures() uint64 {
+	return cpuSampleFailures.Load()
+}
+
+// recordCPUSampleFailure 记一次采样失败：累计计数 + 首次 Warn（log 与缺省
+// 管线 panic 路径同一出口——本包不经 logx，维持既有 stdlib log 形态）。
+func recordCPUSampleFailure(err error) {
+	cpuSampleFailures.Add(1)
+	if cpuSampleFailReported.CompareAndSwap(false, true) {
+		log.Printf("shedding: cpu sample failure (fail-open, shedding disabled until sampling recovers; first report, subsequent failures counted): %v", err)
+	}
+}
 
 // SetCPUUsageFunc 注入 CPU 使用率源（仿 async.SetPanicHandler 的全局替换模式），
 // 返回值单位为毫秒‰（0~1000，1000 即满载）。测试注入定值/序列 stub 即可完全
@@ -468,10 +509,12 @@ func startSampler() {
 }
 
 // refreshCPUUsage 执行一次采样 + EMA 更新，返回平滑后的新值。
-// 采样错误视为 0：EMA 逐步衰减至 0 → 降载自动失效（fail-open）。
+// 采样错误视为 0：EMA 逐步衰减至 0 → 降载自动失效（fail-open）；失败经
+// recordCPUSampleFailure 留痕（#520），不再是零信号静默衰减。
 func refreshCPUUsage(read func() (int64, error)) int64 {
 	cur, err := read()
 	if err != nil {
+		recordCPUSampleFailure(err)
 		cur = 0
 	}
 	next := emaCPUUsage(cpuUsageVal.Load(), cur)
