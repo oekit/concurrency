@@ -1,3 +1,9 @@
+## [v0.52.0] — 2026-12-20
+
+- BREAKING(gopool): Go/CtxGo 增加error返回值——溢出可判定（矩阵内生产消费方0仓，bypass缺省恒nil零破坏）；feat(gopool): WithOverflowPolicy 三态溢出策略——bypass（零值=现状直跑）/ reject（返ErrQueueFull，可组合breaker/shedding）/ callback（OnOverflow接管，仍返ErrQueueFull）+ 构造期校验（缺回调/未知策略panic）+ Pool.Overflows() 累计查询（bypass从无信号变非零可告警）；feat(shedding): CPU采样失败可观测——CPUSampleFailures() 累计查询 + 首次失败Warn一次（fail-open决策路径不变，非Linux恒禁用语义不变）；fix: AGENTS.md 钉构造器分型总则（有error通道返error、无通道panic；fairness历史豁免）（concurrency#520）
+
+关联问题单：concurrency#520。
+
 ## [v0.51.0] — 2026-12-13
 
 - BREAKING：删除 async.PanicError.ErrorLegacy()——v0.49.0 公告的旧文案形态兼容期出口（api-lifecycle.yaml 的 symbols 段登记 since v0.49.0 / remove v0.50.0）到期未删，v0.51.0 按门禁契约「删符号 + 删登记」完成退出；影响面：矩阵内外逐仓扫 *.go 引用零调用，async 包消费面 27 仓 128 处 import 均不碰该符号；迁移路径按登记的 replacement 字段改用 PanicError.Error（类型段恒在场）并把匹配逻辑迁到类型段上（concurrency#504）
