@@ -12,8 +12,8 @@ import (
 )
 
 // 结构化钩子（#376）测试：WithBreakerLabels 的标签随 StateChangeEvent /
-// RejectEvent 回传，指标接线无需并行注册表或 name 前缀反解；新钩子与旧钩子
-// 并存、各自独立触发；labels 参与 GetBreaker 同名异参冲突指纹。
+// RejectEvent 回传，指标接线无需并行注册表或 name 前缀反解；labels 参与
+// GetBreaker 同名异参冲突指纹。
 
 // eventRecorder 记录结构化事件；回调在状态机锁内执行，只做内存追加、
 // 不反向调用 breaker。
@@ -48,19 +48,16 @@ func (r *eventRecorder) rejectSnapshot() []RejectEvent {
 }
 
 // TestStateChangeEvent_LabelsAndCoexistence 结构化迁移事件携带创建期 labels；
-// labels 在选项应用时快照（调用方后续改入参不影响事件）；旧钩子与结构化钩子
-// 并存且各触发一次。
+// labels 在选项应用时快照（调用方后续改入参不影响事件）。
 func TestStateChangeEvent_LabelsAndCoexistence(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &eventRecorder{}
-	legacy := &stateChangeRecorder{}
 	labels := map[string]string{"channel_type": "sms", "tenant": "t1"}
 
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
 		WithBreakerLabels(labels),
 		WithBreakerStateChangeEvent(rec.state),
-		WithBreakerStateChangeHandler(legacy.record),
 	)
 	// 选项应用后修改入参：已创建熔断器持快照，事件标签不得被污染。
 	labels["channel_type"] = "mutated"
@@ -88,35 +85,19 @@ func TestStateChangeEvent_LabelsAndCoexistence(t *testing.T) {
 		t.Fatalf("event label tenant = %q, want t1", got)
 	}
 
-	// 旧钩子并存：同一迁移各触发一次，载荷一致。
-	legacyEvents := legacy.snapshot()
-	if len(legacyEvents) != 1 {
-		t.Fatalf("legacy state events = %d, want 1", len(legacyEvents))
-	}
-	if legacyEvents[0].name != ev.Meta.Name ||
-		legacyEvents[0].from != ev.From || legacyEvents[0].to != ev.To {
-		t.Fatalf("legacy event = %+v, want same transition as structured event %+v", legacyEvents[0], ev)
-	}
 }
 
 // TestRejectEvent_ReasonAndCoexistence 拒绝事件携带 labels 与拒绝来源枚举：
 // open 态常规拒绝为 RejectReasonOpen，half-open 挂起探测期间为
-// RejectReasonHalfOpen；Detail 与旧回调 reason 同口径；两个钩子并存。
+// RejectReasonHalfOpen。
 func TestRejectEvent_ReasonAndCoexistence(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &eventRecorder{}
-	var legacy []string
-	var legacyMu sync.Mutex
 
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
 		WithBreakerLabels(map[string]string{"channel_type": "sms"}),
 		WithBreakerRejectEvent(rec.reject),
-		WithBreakerRejectHandler(func(name, reason string) {
-			legacyMu.Lock()
-			legacy = append(legacy, name+"|"+reason)
-			legacyMu.Unlock()
-		}),
 	)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -160,18 +141,6 @@ func TestRejectEvent_ReasonAndCoexistence(t *testing.T) {
 		}
 	}
 
-	// 旧拒绝钩子并存：每次拒绝各触发一次，reason 与结构化 Detail 同口径。
-	legacyMu.Lock()
-	defer legacyMu.Unlock()
-	if len(legacy) != 2 {
-		t.Fatalf("legacy reject calls = %d, want 2", len(legacy))
-	}
-	for i, got := range legacy {
-		want := b.Name() + "|" + events[i].Detail
-		if got != want {
-			t.Fatalf("legacy reject[%d] = %q, want %q", i, got, want)
-		}
-	}
 }
 
 // TestBreakerLabels_ConflictFingerprint labels 参与同名异参冲突指纹：键序不同的

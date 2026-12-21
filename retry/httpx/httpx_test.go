@@ -14,7 +14,7 @@ import (
 
 // TestRetryAfterZeroHintPreserved 回归测试（#228）：Retry-After: 0 是服务端合法
 // 建议（0 = 立即重试），显式构造进 HTTPError 后不得被 `hint > 0` 当作「未携带」
-// 降级成计算退避——同一建议在 ParseRetryAfter / hintOnly 载体里是 (0, true)，
+// 降级成计算退避——同一建议在 httpjson.ParseRetryAfter / hintOnly 载体里是 (0, true)，
 // HTTPError 载体必须同口径（同一建议两种载体两种重试行为即契约破裂）。
 func TestRetryAfterZeroHintPreserved(t *testing.T) {
 	e := httpx.NewRetryAfterError(429, 0, errors.New("rate limited"))

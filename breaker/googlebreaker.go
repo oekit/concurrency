@@ -120,13 +120,10 @@ type googleBreaker struct {
 	windowSize   int
 	forcePass    time.Duration
 	probeTimeout time.Duration
-	// onStateChange 为状态迁移钩子（#351，缺省 nil）：仅在业务可见迁移处、
-	// 写完新状态后经 setStateLocked 同步回调；探测失联回收路径刻意不调用。
-	onStateChange func(name string, from, to State)
 	// meta 是创建期元信息（Name + Labels），随结构化迁移事件回传（#376）。
 	meta BreakerMeta
-	// onStateChangeEvent 是结构化迁移钩子（#376，缺省 nil）：与 onStateChange
-	// 并存、各自独立触发，额外携带 meta（含创建期 Labels）。
+	// onStateChangeEvent 是状态迁移钩子（#351/#376，缺省 nil）：仅在业务可见
+	// 迁移处、写完新状态后经 setStateLocked 同步回调；探测失联回收路径刻意不调用。
 	onStateChangeEvent func(StateChangeEvent)
 	// cooldown 为冷却期：open 态自进入/重开起多久放行半开探测；0 = 沿用 probeTimeout
 	// （WithCooldown 独立覆盖——冷却期与探测失联时限是两个独立决策，见 #19）。
@@ -180,9 +177,6 @@ func (b *googleBreaker) setStateLocked(to breakerState) {
 	}
 	b.state = to
 	fromPub, toPub := from.publicState(), to.publicState()
-	if b.onStateChange != nil {
-		b.onStateChange(b.name, fromPub, toPub)
-	}
 	if b.onStateChangeEvent != nil {
 		b.onStateChangeEvent(StateChangeEvent{Meta: b.meta, From: fromPub, To: toPub})
 	}
@@ -205,7 +199,6 @@ func newGoogleBreaker(name string, cfg breakerConfig) *googleBreaker {
 		probeTimeout:       cfg.probeTimeout,
 		cooldown:           cfg.cooldown,
 		consecutive:        cfg.consecutive,
-		onStateChange:      cfg.onStateChange,
 		onStateChangeEvent: cfg.onStateChangeEvent,
 	}
 }

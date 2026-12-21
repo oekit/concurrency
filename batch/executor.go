@@ -86,6 +86,11 @@ type PeriodicalExecutor struct {
 	background    bool // 后台循环是否在跑（含正在退出收尾）
 	stopRequested bool
 
+	// execMu 串行化 container.Execute 出口：后台循环与 Flush 并发调用时，
+	// 取走原子保证「不重不漏」，本锁保证「同一执行器同一时刻至多一路
+	// Execute」的公开契约（TaskContainer.Execute 不要求实现方自行并发安全）。
+	execMu sync.Mutex
+
 	lastAdd atomic.Int64     // 最近一次 Add 的 UnixNano（#334 空闲探活的锚点）
 	now     func() time.Time // 时钟源（测试注入）
 
@@ -133,7 +138,7 @@ func (e *PeriodicalExecutor) Add(task any) {
 // 并发调用安全（取走原子，双方各执行一半也保证不重不漏）。
 func (e *PeriodicalExecutor) Flush() {
 	if tasks := e.swap(); len(tasks) > 0 {
-		runSafe(e.container, tasks)
+		e.run(tasks)
 	}
 }
 
@@ -253,7 +258,7 @@ func (e *PeriodicalExecutor) round() (exit bool) {
 		if len(tasks) == 0 {
 			return false
 		}
-		runSafe(e.container, tasks)
+		e.run(tasks)
 	}
 }
 
@@ -274,7 +279,7 @@ func (e *PeriodicalExecutor) roundTick(idleRounds *int) (exit bool) {
 		}
 		e.mu.Unlock()
 		*idleRounds = 0
-		runSafe(e.container, tasks)
+		e.run(tasks)
 	}
 }
 
@@ -285,9 +290,12 @@ func (e *PeriodicalExecutor) swap() []any {
 	return e.container.RemoveAll()
 }
 
-// runSafe panic 隔离地执行一批任务：单批失败不影响执行器与后续批次。
-func runSafe(c TaskContainer, tasks []any) {
-	async.RunSafe(func() { c.Execute(tasks) })
+// run 串行化执行一批任务（execMu 保护 Execute 出口的「至多一路」契约），
+// panic 隔离：单批失败不影响执行器与后续批次。
+func (e *PeriodicalExecutor) run(tasks []any) {
+	e.execMu.Lock()
+	defer e.execMu.Unlock()
+	async.RunSafe(func() { e.container.Execute(tasks) })
 }
 
 // defaultTickerFactory 标准库 time.Ticker 适配（internal/ticker 单源，#264）。

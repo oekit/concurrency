@@ -24,15 +24,15 @@ type stateChangeEvent struct {
 }
 
 // stateChangeRecorder 记录迁移回调。回调在状态机锁内执行，本记录器只做
-// 内存追加，不反向调用 breaker（与 WithBreakerStateChangeHandler 文档约束一致）。
+// 内存追加，不反向调用 breaker（与 WithBreakerStateChangeEvent 文档约束一致）。
 type stateChangeRecorder struct {
 	mu     sync.Mutex
 	events []stateChangeEvent
 }
 
-func (r *stateChangeRecorder) record(name string, from, to State) {
+func (r *stateChangeRecorder) recordEvent(e StateChangeEvent) {
 	r.mu.Lock()
-	r.events = append(r.events, stateChangeEvent{name: name, from: from, to: to})
+	r.events = append(r.events, stateChangeEvent{name: e.Meta.Name, from: e.From, to: e.To})
 	r.mu.Unlock()
 }
 
@@ -63,8 +63,8 @@ func TestStateChangeHandler_ConsecutiveTripExactlyOnce(t *testing.T) {
 	var rejects atomic.Int64
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(3),
-		WithBreakerStateChangeHandler(rec.record),
-		WithBreakerRejectHandler(func(name, reason string) { rejects.Add(1) }),
+		WithBreakerStateChangeEvent(rec.recordEvent),
+		WithBreakerRejectEvent(func(RejectEvent) { rejects.Add(1) }),
 	)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -100,7 +100,7 @@ func TestStateChangeHandler_ConsecutiveTripExactlyOnce(t *testing.T) {
 func TestStateChangeHandler_RateTripExactlyOnce(t *testing.T) {
 	clock := clocktest.NewFakeClock(clocktest.TestEpoch())
 	rec := &stateChangeRecorder{}
-	b := newProbeTestBreaker(clock, time.Minute, WithBreakerStateChangeHandler(rec.record))
+	b := newProbeTestBreaker(clock, time.Minute, WithBreakerStateChangeEvent(rec.recordEvent))
 
 	fillFailures(t, b) // 窗口打满，速率型触发
 	assertStateChanges(t, rec.snapshot(), []stateChangeEvent{
@@ -125,7 +125,7 @@ func TestStateChangeHandler_HalfOpenRoundTrip(t *testing.T) {
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(2),
-		WithBreakerStateChangeHandler(rec.record),
+		WithBreakerStateChangeEvent(rec.recordEvent),
 	)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -174,7 +174,7 @@ func TestStateChangeHandler_ParallelFailureTripOnce(t *testing.T) {
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
-		WithBreakerStateChangeHandler(rec.record),
+		WithBreakerStateChangeEvent(rec.recordEvent),
 	)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -207,7 +207,7 @@ func TestStateChangeHandler_AbandonSilent(t *testing.T) {
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
-		WithBreakerStateChangeHandler(rec.record),
+		WithBreakerStateChangeEvent(rec.recordEvent),
 	)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -254,7 +254,7 @@ func TestStateChangeHandler_ProbeTimeoutReclaimSilent(t *testing.T) {
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
-		WithBreakerStateChangeHandler(rec.record),
+		WithBreakerStateChangeEvent(rec.recordEvent),
 	)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -296,7 +296,7 @@ func TestStateChangeHandler_CtxCancelSilent(t *testing.T) {
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
-		WithBreakerStateChangeHandler(rec.record),
+		WithBreakerStateChangeEvent(rec.recordEvent),
 	)
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -350,7 +350,7 @@ func TestStateChangeHandler_NoTransitionNoEvent(t *testing.T) {
 	rec := &stateChangeRecorder{}
 	b := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(3),
-		WithBreakerStateChangeHandler(rec.record),
+		WithBreakerStateChangeEvent(rec.recordEvent),
 	)
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -376,7 +376,7 @@ func TestStateChangeHandler_NoTransitionNoEvent(t *testing.T) {
 	// nil handler：不 panic、不影响状态机
 	nop := newProbeTestBreaker(clock, time.Minute,
 		WithConsecutiveFailures(1),
-		WithBreakerStateChangeHandler(nil),
+		WithBreakerStateChangeEvent(nil),
 	)
 	_ = nop.Do(ctx, func() error { return boom })
 	if nop.State() != StateOpen {

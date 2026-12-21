@@ -213,10 +213,10 @@ func TestBreaker_RejectHandler(t *testing.T) {
 	var mu sync.Mutex
 	var gotName, gotReason string
 	calls := 0
-	b := newSmallClockBreaker(clock, WithBreakerRejectHandler(func(name, reason string) {
+	b := newSmallClockBreaker(clock, WithBreakerRejectEvent(func(ev RejectEvent) {
 		mu.Lock()
 		defer mu.Unlock()
-		gotName, gotReason, calls = name, reason, calls+1
+		gotName, gotReason, calls = ev.Meta.Name, ev.Detail, calls+1
 	}))
 	openBreaker(t, b) // 失败原因 boom 已入环形缓冲
 
@@ -251,7 +251,7 @@ func TestBreaker_RejectHandler(t *testing.T) {
 	mu.Unlock()
 
 	// nil 回调等价缺省 no-op
-	nop := newSmallClockBreaker(clock, WithBreakerRejectHandler(nil))
+	nop := newSmallClockBreaker(clock, WithBreakerRejectEvent(nil))
 	openBreaker(t, nop) // 不 panic 即可
 }
 
