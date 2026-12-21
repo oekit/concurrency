@@ -1,3 +1,10 @@
+## [v0.53.0] — 2026-12-22
+
+- BREAKING(breaker): 删除旧回调 WithBreakerRejectHandler/WithBreakerStateChangeHandler 与双路分发，只保留结构化事件 WithBreakerRejectEvent/WithBreakerStateChangeEvent
+BREAKING(async): PanicError 改为 pkg/errors.PanicError 类型别名（Task 标签入单源载体，删除第二份实现与 As 互认桥）
+BREAKING(retry/httpx): 删除 ParseRetryAfter 兼容薄转发（规范单源 pkg/httpjson.ParseRetryAfter）
+fix(batch): Flush 与后台循环的 container.Execute 出口经 execMu 串行化（兑现 TaskContainer.Execute 至多一路调用契约）；BREAKING(gopool): Close 后提交返回 ErrPoolClosed（删除旁路执行）
+
 ## [v0.52.0] — 2026-12-20
 
 - BREAKING(gopool): Go/CtxGo 增加error返回值——溢出可判定（矩阵内生产消费方0仓，bypass缺省恒nil零破坏）；feat(gopool): WithOverflowPolicy 三态溢出策略——bypass（零值=现状直跑）/ reject（返ErrQueueFull，可组合breaker/shedding）/ callback（OnOverflow接管，仍返ErrQueueFull）+ 构造期校验（缺回调/未知策略panic）+ Pool.Overflows() 累计查询（bypass从无信号变非零可告警）；feat(shedding): CPU采样失败可观测——CPUSampleFailures() 累计查询 + 首次失败Warn一次（fail-open决策路径不变，非Linux恒禁用语义不变）；fix: AGENTS.md 钉构造器分型总则（有error通道返error、无通道panic；fairness历史豁免）（concurrency#520）
