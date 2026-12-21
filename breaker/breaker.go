@@ -58,7 +58,7 @@ type BreakerMeta struct {
 }
 
 // StateChangeEvent 是状态迁移事件的结构化视图（#376）：Meta 携带 Name 与创建期
-// Labels，From/To 为迁移两端。触发时机与语义与 WithBreakerStateChangeHandler
+// Labels，From/To 为迁移两端。触发时机与语义与 WithBreakerStateChangeEvent
 // 完全一致（真实迁移后同步回调一次，from == to 不触发）。
 type StateChangeEvent struct {
 	Meta BreakerMeta
@@ -182,18 +182,16 @@ type breakerConfig struct {
 	consecutive    int
 	clock          func() time.Time
 	labels         map[string]string
-	onReject       func(name, reason string)
 	onRejectEvent  func(RejectEvent)
 	onConflict     func(name, detail string)
-	onStateChange  func(name string, from, to State)
-	// onStateChangeEvent 是结构化迁移回调（#376）：与 onStateChange 并存、各自
-	// 独立触发，额外携带 Name 与创建期 Labels。
+	// onStateChangeEvent 是结构化迁移回调（#376）：携带 Name 与创建期 Labels。
 	onStateChangeEvent func(StateChangeEvent)
 }
 
 // configFingerprint 是 breakerConfig 中**值语义**字段的指纹：用于同名共享熔断器判定
-// 「本次 opts 是否与首次创建不同」（#29）。刻意排除全部函数字段（clock / onReject /
-// onConflict / onStateChange 等）——函数值不可比较，且钩子属每调用方的私有接线，差异不构成"参数冲突"
+// 「本次 opts 是否与首次创建不同」（#29）。刻意排除全部函数字段（clock /
+// onRejectEvent / onConflict / onStateChangeEvent 等）——函数值不可比较，且钩子属
+// 每调用方的私有接线，差异不构成"参数冲突"
 // （否则先注册 reject handler 的调用方会被后续每个调用方无谓地告警一次）。
 // labels 是值语义元信息（参与指纹，规范化后比较）：同名但 labels 不同同样是
 // 「首建生效、后到被静默丢弃」，指标维度会因此错位，必须可观测。
@@ -380,33 +378,18 @@ func WithBreakerLabels(labels map[string]string) BreakerOption {
 	}
 }
 
-// WithBreakerRejectHandler 注册拒绝回调（缺省 no-op，本包不强制接 logx/metrics，
-// 由上层显式接入）。name 为熔断器标识；reason 为最近失败原因（最多 5 条、最新在前、
-// 换行拼接；无记录时回退哨兵消息）。拒绝事件在 Allow/Do 系列每次拒绝时触发。
+// WithBreakerRejectEvent 注册拒绝回调（缺省 no-op，#376）。
 //
-// #376 起提供结构化替代 WithBreakerRejectEvent（携带 Name/Labels/RejectReason，
-// 指标接线无需按 name 反解维度）；两个回调可并存、各自独立触发，本回调保持兼容。
-func WithBreakerRejectHandler(handler func(name, reason string)) BreakerOption {
-	return func(c *breakerConfig) {
-		if handler != nil {
-			c.onReject = handler
-		}
-	}
-}
-
-// WithBreakerRejectEvent 注册结构化拒绝回调（缺省 no-op，#376）。
-//
-// 触发时机、同步性与 WithBreakerRejectHandler 完全一致：open/half-open 态每次被拒
-// 都回调一次（锁外调用，不持状态机锁）；两个回调可并存、各自独立触发。区别仅在
-// 事件载荷——RejectEvent 同时给出：
+// 触发时机与同步性：open/half-open 态每次被拒都回调一次（锁外调用，不持
+// 状态机锁）。事件载荷 RejectEvent 同时给出：
 //
 //	Meta.Name    熔断器标识
 //	Meta.Labels  创建期经 WithBreakerLabels 挂载的维度标签（指标维度直接可用）
 //	Reason       拒绝来源枚举（open / half-open）
-//	Detail       最近失败原因摘要（与旧回调 reason 参数同口径）
+//	Detail       最近失败原因摘要（最多 5 条、最新在前、换行拼接；无记录时
+//	             回退哨兵消息）
 //
-// 指标接线推荐本回调：标签随配置走，无需维护 name→labels 并行注册表，也无需
-// 解析 name 前缀。回调应做轻量记录/投递到宿主队列，勿在内阻塞或做重活。
+// 回调应做轻量记录/投递到宿主队列，勿在内阻塞或做重活。
 func WithBreakerRejectEvent(handler func(RejectEvent)) BreakerOption {
 	return func(c *breakerConfig) {
 		if handler != nil {
@@ -415,7 +398,7 @@ func WithBreakerRejectEvent(handler func(RejectEvent)) BreakerOption {
 	}
 }
 
-// WithBreakerStateChangeHandler 注册**状态迁移**回调（缺省 no-op，#351）。
+// WithBreakerStateChangeEvent 注册**状态迁移**回调（缺省 no-op，#351/#376）。
 //
 // 每次真实迁移写完新状态后同步回调一次，from == to 不触发。上报全部三态往返：
 //
@@ -424,40 +407,24 @@ func WithBreakerRejectEvent(handler func(RejectEvent)) BreakerOption {
 //	half-open → closed   探测成功，恢复放行
 //	half-open → open     探测失败，重开并重置计时
 //
-// 与 WithBreakerRejectHandler 的语义严格分离：拒绝回调在 open 态**每次被拒**都
-// 触发（用于拒绝计数/原因观测），本回调只在**迁移那一次**触发（用于「刚打开」
-// 告警/开闸计数）——拿拒绝回调统计开闸次数会因重复拒绝而失真，反之亦然。
+// 与 WithBreakerRejectEvent 的语义严格分离：拒绝回调在 open 态**每次被拒**
+// 都触发（用于拒绝计数/原因观测），本回调只在**迁移那一次**触发（用于
+// 「刚打开」告警/开闸计数）——拿拒绝回调统计开闸次数会因重复拒绝而失真，
+// 反之亦然。
 //
 // 以下路径不产生迁移回调：ctx 取消（放行/失败回报被 ctx 门挡下，未消耗统计）、
-// 探测失联的内部回收（WithProbeTimeout 到期回收）与 AbandonGen 显式放弃——二者
-// 只腾出探测位、不重置冷却，不是业务可见的状态迁移。
+// 探测失联的内部回收（WithProbeTimeout 到期回收）与 AbandonGen 显式放弃——
+// 二者只腾出探测位、不重置冷却，不是业务可见的状态迁移。
 //
-// 回调为**同步**调用（宿主自行异步化，内核不起 goroutine），且在状态机锁内执行，
-// 以保证事件与状态同序、并发下恰好一次。因此回调内**不得反向调用同一个 breaker**
-// （Allow/Do/State/SuccessGen/FailureGen/AbandonGen 等都会再次取同一把锁 → 死锁）；
-// 回调只应做轻量记录/投递到宿主自己的队列，勿在内阻塞或做重活。回调 panic 原样
-// 向上传播（与拒绝回调同口径，本包不做 recover）；因回调持锁执行，panic 还意味着
-// 该实例的锁不会被释放——回调实现必须保证不 panic。
+// 事件载荷 StateChangeEvent 同时给出 Meta.Name、创建期 Labels
+// （WithBreakerLabels）与 From/To 两端状态。
 //
-// #376 起提供结构化替代 WithBreakerStateChangeEvent（事件携带 Name 与创建期 Labels，
-// 指标接线无需按 name 反解维度）；两个回调可并存、各自独立触发，本回调保持兼容。
-func WithBreakerStateChangeHandler(handler func(name string, from, to State)) BreakerOption {
-	return func(c *breakerConfig) {
-		if handler != nil {
-			c.onStateChange = handler
-		}
-	}
-}
-
-// WithBreakerStateChangeEvent 注册结构化**状态迁移**回调（缺省 no-op，#376）。
-//
-// 触发时机、同步性、锁内约束与 WithBreakerStateChangeHandler 完全一致（真实迁移
-// 后回调一次、from == to 不触发、持状态机锁执行、不得反向调用同一 breaker）；
-// 两个回调可并存、各自独立触发。区别仅在事件载荷——StateChangeEvent 同时给出
-// Meta.Name、创建期 Labels（WithBreakerLabels）与 From/To 两端状态。
-//
-// 指标接线推荐本回调：标签随配置走，与熔断器生命周期天然同步，无需并行注册表或
-// name 前缀反解。
+// 回调为**同步**调用（宿主自行异步化，内核不起 goroutine），且在状态机锁内
+// 执行，以保证事件与状态同序、并发下恰好一次。因此回调内**不得反向调用同一个
+// breaker**（Allow/Do/State/SuccessGen/FailureGen/AbandonGen 等都会再次取
+// 同一把锁 → 死锁）；回调只应做轻量记录/投递到宿主自己的队列，勿在内阻塞或
+// 做重活。回调 panic 原样向上传播（本包不做 recover）；因回调持锁执行，panic
+// 还意味着该实例的锁不会被释放——回调实现必须保证不 panic。
 func WithBreakerStateChangeEvent(handler func(StateChangeEvent)) BreakerOption {
 	return func(c *breakerConfig) {
 		if handler != nil {
@@ -480,7 +447,7 @@ func WithBreakerStateChangeEvent(handler func(StateChangeEvent)) BreakerOption {
 // 每个 name 最多触发一次（热路径去重），回调在锁外触发——回调是消费方代码，
 // 可能反过来调 GetBreaker。
 //
-// 注意：冲突信号走独立回调而非复用 WithBreakerRejectHandler——拒绝回调的语义是
+// 注意：冲突信号走独立回调而非复用 WithBreakerRejectEvent——拒绝回调的语义是
 // "熔断拒绝了一次请求"，把配置冲突混进去会污染消费方按 reject 计数的看板。
 // 未注册本回调时不产生任何日志或告警（与本包不强制接 logx/metrics 的定位一致），
 // 冲突只表现为文档所述的"opts 被静默丢弃"。
@@ -499,7 +466,6 @@ type circuitBreaker struct {
 	meta          BreakerMeta
 	gb            *googleBreaker
 	reasons       *errorReasons
-	onReject      func(name, reason string)
 	onRejectEvent func(RejectEvent)
 }
 
@@ -517,7 +483,6 @@ func newCircuitBreaker(name string, cfg breakerConfig) *circuitBreaker {
 		meta:          BreakerMeta{Name: name, Labels: cfg.labels},
 		gb:            newGoogleBreaker(name, cfg),
 		reasons:       newErrorReasons(),
-		onReject:      cfg.onReject,
 		onRejectEvent: cfg.onRejectEvent,
 	}
 }
@@ -715,22 +680,17 @@ func (cb *circuitBreaker) do(ctx context.Context, execute func() error,
 	return err
 }
 
-// reportReject 把拒绝事件分发到可选回调（缺省 no-op）。
-// reason 为拒绝来源枚举（open / half-open），仅结构化回调消费。
+// reportReject 把拒绝事件分发给可选的结构化回调（缺省 no-op）。
+// reason 为拒绝来源枚举（open / half-open）。
 func (cb *circuitBreaker) reportReject(reason RejectReason) {
-	if cb.onReject == nil && cb.onRejectEvent == nil {
+	if cb.onRejectEvent == nil {
 		return
 	}
 	detail := cb.reasons.String()
 	if detail == "" {
 		detail = ErrCircuitOpen.Error()
 	}
-	if cb.onReject != nil {
-		cb.onReject(cb.name, detail)
-	}
-	if cb.onRejectEvent != nil {
-		cb.onRejectEvent(RejectEvent{Meta: cb.meta, Reason: reason, Detail: detail})
-	}
+	cb.onRejectEvent(RejectEvent{Meta: cb.meta, Reason: reason, Detail: detail})
 }
 
 func defaultAcceptable(err error) bool {

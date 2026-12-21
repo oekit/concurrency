@@ -156,7 +156,7 @@ func TestGetBreaker_ConflictHandler_NoFalsePositive(t *testing.T) {
 	GetBreaker(name, WithForcePass(2*time.Second))                                        // 与首次等价
 	GetBreaker(name, WithForcePass(2*time.Second), WithProbeTimeout(DefaultProbeTimeout)) // 显式写回缺省仍等价
 	// 仅钩子不同、其余值语义字段与首次一致 → 指纹相同，不告警
-	GetBreaker(name, WithForcePass(2*time.Second), WithBreakerRejectHandler(func(string, string) {}))
+	GetBreaker(name, WithForcePass(2*time.Second), WithBreakerRejectEvent(func(RejectEvent) {}))
 
 	if got := rec.snapshot(); len(got) != 0 {
 		t.Fatalf("等价配置不应告警，实际触发 %d 次: %v", len(got), got)
@@ -262,9 +262,9 @@ func TestGetBreaker_Conflict_Concurrent(t *testing.T) {
 func TestConfigFingerprint_ExcludesHooks(t *testing.T) {
 	base := newBreakerConfig()
 	withHooks := newBreakerConfig(
-		WithBreakerRejectHandler(func(string, string) {}),
+		WithBreakerRejectEvent(func(RejectEvent) {}),
 		WithBreakerConflictHandler(func(string, string) {}),
-		WithBreakerStateChangeHandler(func(string, State, State) {}),
+		WithBreakerStateChangeEvent(func(StateChangeEvent) {}),
 		WithBreakerClock(func() time.Time { return time.Unix(0, 0) }),
 	)
 	if base.fingerprint() != withHooks.fingerprint() {

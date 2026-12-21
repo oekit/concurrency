@@ -4,10 +4,10 @@
 //
 // 第三方依赖为零——本包自身不 import net/http：状态码以 int 传入，调用方用
 // 自己的 HTTP 客户端类型；URL 形态原语（#208 的 query 凭据剥离）只依赖 net/url。
-// 同模块依赖：breaker（仅为把 ErrCircuitOpen 默认判为不可重试，#377）、
-// pkg/contextx（取消判定）与 pkg/httpjson（Retry-After 解析单源，R7 收编后
-// 本包 ParseRetryAfter 薄委托；标准库 net/http 仅经该包间接引入），不引入任何
-// 外部三方包。
+// 同模块依赖：breaker（仅为把 ErrCircuitOpen 默认判为不可重试，#377）与
+// pkg/contextx（取消判定）；不引入任何外部三方包。Retry-After 头值解析的
+// 唯一规范实现是 github.com/oekit/pkg/httpjson.ParseRetryAfter（本包不再
+// 重复导出兼容薄转发）。
 //
 // 接入形态（两问一体：「该不该重试」+「隔多久再试」）：
 //
@@ -100,7 +100,7 @@ type HTTPError struct {
 	hint time.Duration
 	// hasHint 标记 hint 是否显式携带（#228）：Retry-After: 0 是服务端合法建议
 	// （0 = 立即重试），与「未携带」必须可区分——布尔是语义承载，与
-	// ParseRetryAfter / hintOnly 的 (d, ok) 口径一致。零值 false = 未携带，
+	// httpjson.ParseRetryAfter / hintOnly 的 (d, ok) 口径一致。零值 false = 未携带，
 	// RetryAfter 回落向 Err 链查找。
 	hasHint bool
 }
@@ -132,7 +132,7 @@ func (e *HTTPError) RetryAfter() (time.Duration, bool) {
 
 // NewRetryAfterError 构造携带 Retry-After 建议的 HTTPError（status 应为 429/503）。
 // d 可为 0（Retry-After: 0 合法，语义是立即重试）：显式构造即视为携带，
-// RetryAfter 返回 (d, true)，与 ParseRetryAfter("0") → (0, true) 口径一致。
+// RetryAfter 返回 (d, true)，与 httpjson.ParseRetryAfter("0") → (0, true) 口径一致。
 func NewRetryAfterError(status int, d time.Duration, err error) *HTTPError {
 	return &HTTPError{Status: status, Err: err, hint: d, hasHint: true}
 }

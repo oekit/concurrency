@@ -42,6 +42,10 @@ const (
 // 的哨兵，判定一律用 errors.Is。
 var ErrQueueFull = errors.New("gopool: task queue full")
 
+// ErrPoolClosed 是池已关闭后提交返回的哨兵（判定一律用 errors.Is）：
+// Close 之后不再接受新任务（不再旁路执行——旁路会绕过排空等待与溢出策略）。
+var ErrPoolClosed = errors.New("gopool: pool closed")
+
 // PoolOption 池参数。零值字段取对应默认值。
 type PoolOption struct {
 	// MaxIdleWorkers 常驻 worker 上限；超出部分即用即走（取完存量任务立即退出）。
@@ -171,8 +175,8 @@ func (p *Pool) Go(f func()) error {
 //   - OverflowReject：拒绝执行，返回 ErrQueueFull（调用方自行降级）；
 //   - OverflowCallback：调用 OnOverflow(ctx, f) 后返回 ErrQueueFull。
 //
-// 无论何种策略，队列满事件都计入 Pool.Overflows。Close 后提交走旁路执行
-// （既有语义），返回 nil、不走策略。
+// 无论何种策略，队列满事件都计入 Pool.Overflows。Close 后提交返回
+// ErrPoolClosed（fail-closed：不再旁路执行，不绕过排空等待与溢出策略）。
 //
 // wg 计数先于入队，保证 Close 的排空等待不漏任务；拒绝/回调路径立即归减，
 // 不留悬挂计数。
@@ -182,9 +186,8 @@ func (p *Pool) CtxGo(ctx context.Context, f func()) error {
 	p.submitMu.Lock()
 	if p.closed.Load() {
 		p.submitMu.Unlock()
-		// Close 后提交的任务不再入池：旁路执行，不排空等待范围
-		goSafe(func() { p.recoverRun(ctx, f) })
-		return nil
+		// Close 后不再接受新任务：fail-closed 返回哨兵，不旁路执行。
+		return ErrPoolClosed
 	}
 	p.wg.Add(1)
 	p.submitMu.Unlock()

@@ -214,13 +214,15 @@ func TestPool_CloseDrains(t *testing.T) {
 	if err := p.Close(ctx); err != nil {
 		t.Fatalf("二次 Close: %v", err)
 	}
-	// Close 后提交走旁路，仍然执行
+	// Close 后提交 fail-closed：返回 ErrPoolClosed 且不执行
 	done := make(chan struct{})
-	p.Go(func() { close(done) })
+	if err := p.Go(func() { close(done) }); !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("Close 后提交 err = %v, want ErrPoolClosed", err)
+	}
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Close 后旁路任务未执行")
+		t.Fatal("Close 后提交的任务不应执行")
+	default:
 	}
 }
 
@@ -260,7 +262,7 @@ func TestDefaultPool(t *testing.T) {
 }
 
 // TestPool_ConcurrentSubmitAndClose 并发提交下不 panic（提交与 Close 的
-// 竞态窗口以 closed 标记兜底：旁路执行，不丢不炸）。
+// 竞态窗口以 closed 标记兜底：Close 后提交返回 ErrPoolClosed，不丢不炸）。
 func TestPool_ConcurrentSubmitAndClose(t *testing.T) {
 	p := NewPool("concurrent", PoolOption{TaskChanBuffer: 16})
 	// 提交方就位转信号（buffered 8：发送方不阻塞），8 个都就位后再 Close——
@@ -515,9 +517,9 @@ func TestNewPool_OverflowValidation(t *testing.T) {
 	_ = p.Close(context.Background())
 }
 
-// TestPool_ClosedBypassesUnderRejectPolicy Close 后提交走旁路执行是既有
-// 语义，不受显式策略影响（旁路无「队列满」事实，不返回 ErrQueueFull）。
-func TestPool_ClosedBypassesUnderRejectPolicy(t *testing.T) {
+// TestPool_ClosedRejectsUnderRejectPolicy Close 后提交一律返回 ErrPoolClosed
+// （fail-closed）：不再旁路执行，不绕过排空等待与溢出策略。
+func TestPool_ClosedRejectsUnderRejectPolicy(t *testing.T) {
 	p := NewPool("closed-reject", PoolOption{OverflowPolicy: OverflowReject})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -525,12 +527,13 @@ func TestPool_ClosedBypassesUnderRejectPolicy(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	done := make(chan struct{})
-	if err := p.Go(func() { close(done) }); err != nil {
-		t.Fatalf("closed-pool submit must bypass-execute and return nil, got %v", err)
+	err := p.Go(func() { close(done) })
+	if !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("closed-pool submit err = %v, want ErrPoolClosed", err)
 	}
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("closed-pool bypass task was never executed")
+		t.Fatal("closed-pool task must not execute")
+	default:
 	}
 }
