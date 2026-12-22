@@ -144,10 +144,15 @@ func (e *PeriodicalExecutor) Flush() {
 
 // Wait 请求后台排空积压后退出并阻塞至退出完成（幂等；退出后继续 Add 会
 // 重新拉起后台）。适合进程退出前兜底，防止尾部批次丢失。
+//
+// 后台不在跑时也同步 Flush 当前积压（core#deep-1223）：background=false
+// 不代表容器为空（interval<=0 空闲摘牌、或积压残留等形态），此前直接返回
+// 会让尾部批次永久滞留。
 func (e *PeriodicalExecutor) Wait() {
 	e.mu.Lock()
 	if !e.background {
 		e.mu.Unlock()
+		e.Flush()
 		return
 	}
 	e.stopRequested = true
@@ -229,17 +234,30 @@ func (e *PeriodicalExecutor) backgroundLoop(exit chan struct{}) {
 
 // idleProbe interval<=0 时的空闲探活（#334）：自最近一次 Add 起，
 // idleExitRounds 个探活周期内无新任务即摘牌自退出（下次 Add 重新拉起，
-// 与 interval>0 的自退出语义对齐）。探活不取走积压、不触发执行——攒批
-// 语义零改动。
+// 与 interval>0 的自退出语义对齐）。探活本身不触发 flush（攒批语义不变），
+// 但真正退出前必须排空积压（core#deep-1223）：此前只摘牌不取任务，容器里
+// 未满批的任务会留在 background=false 的执行器里，下次 Add 前无人消费，
+// Wait 又因 !background 直接返回 ⇒ 尾部任务永久丢失。
+//
+// 排空与摘牌同一临界区确认容器为空（与 round 的「取空+摘牌」原子性同口径）：
+// 有积压先取出执行，取空那一刻才置 background=false，Add 与摘牌不会交错出
+// 滞留窗口。
 func (e *PeriodicalExecutor) idleProbe() (exit bool) {
 	last := e.lastAdd.Load()
 	if last == 0 || e.now().UnixNano()-last < int64(idleExitRounds)*int64(idleProbeInterval) {
 		return false
 	}
-	e.mu.Lock()
-	e.background = false
-	e.mu.Unlock()
-	return true
+	for {
+		e.mu.Lock()
+		tasks := e.container.RemoveAll()
+		if len(tasks) == 0 {
+			e.background = false
+			e.mu.Unlock()
+			return true
+		}
+		e.mu.Unlock()
+		e.run(tasks)
+	}
 }
 
 // round 取走全部积压逐批执行；取空且收到停机请求时摘除后台标记并返回 true。
