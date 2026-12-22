@@ -156,7 +156,7 @@ func WithClock[K comparable](clock func() time.Time) KeyedOption[K] {
 // NewKeyedLimiter 创建 string key 的限流器管理器（兼容旧 API）。
 //
 // 参数:
-//   - factory: 创建新限流器的工厂函数
+//   - factory: 创建新限流器的工厂函数；nil 直接 panic（配置错误启动即暴露）
 //   - ttl: 限流器空闲过期时间，超过此时间未使用的限流器会被清理
 //
 // 用法:
@@ -168,6 +168,9 @@ func WithClock[K comparable](clock func() time.Time) KeyedOption[K] {
 // ⚠️ ttl 必须大于限流器的窗口长（窗口语义实现空闲回收=计数清零，限流静默失效），
 // 完整不变量与可观测面见 WithIdleTTL。
 func NewKeyedLimiter(factory func() Limiter, ttl time.Duration) *KeyedLimiter {
+	if factory == nil {
+		panic("ratelimit: NewKeyedLimiter factory must not be nil")
+	}
 	return NewKeyedLimiterOf[string](factory, WithIdleTTL[string](ttl))
 }
 
@@ -184,6 +187,9 @@ func NewKeyedLimiter(factory func() Limiter, ttl time.Duration) *KeyedLimiter {
 //	    ratelimit.WithMaxEntries[uint](10_000),
 //	)
 func NewKeyedLimiterOf[K comparable](factory func() Limiter, opts ...KeyedOption[K]) *KeyedLimiterOf[K] {
+	if factory == nil {
+		panic("ratelimit: NewKeyedLimiterOf factory must not be nil")
+	}
 	// 统一到按 key 的 factory（内部表示），旧 API 忽略 key 即共用配额
 	return NewKeyedLimiterByFunc[K](func(K) Limiter { return factory() }, opts...)
 }
@@ -222,7 +228,15 @@ func NewKeyedLimiterOf[K comparable](factory func() Limiter, opts ...KeyedOption
 // 未登记的接口被按默认档限流。**配额表缺 key 时应让它显式失败**（factory 返回 nil
 // 会让 Allow 返回 false，且 nil **不会被登记**为条目——见 Get 的说明），或在 Allow
 // 处自行判空，避免静默降级。
+//
+// factory 为 nil 直接 panic（配置错误启动即暴露）。factory 在**库锁之外**调用
+// （对齐 Get 的锁序：消费方可在 factory 内安全重入本管理器，如读 Len/Close/统计），
+// 但同一 key 并发未命中时可能被并发调用多次——落锁双重检查后只有一方安装，其余
+// 调用方复用已安装条目并丢弃自建的实例；factory 自身须并发安全。
 func NewKeyedLimiterByFunc[K comparable](factory func(K) Limiter, opts ...KeyedOption[K]) *KeyedLimiterOf[K] {
+	if factory == nil {
+		panic("ratelimit: NewKeyedLimiterByFunc factory must not be nil")
+	}
 	cfg := keyedConfig[K]{
 		ttl:        defaultTTL,
 		retryAfter: defaultOverCapRetryAfter,
@@ -295,8 +309,8 @@ func (kl *KeyedLimiterOf[K]) reportEvicts(evicted []keyedEviction[K]) {
 // —— 登记入口护栏+安装单源（#260）——
 //
 // Get / Replace / ReplaceIfChanged / AllowWithRate / Create 五个登记入口的
-// 「容量护栏 + 条目安装」块收敛为 installLocked（Get 的「护栏过后再调
-// factory」序列拆用 guardLocked + installEntryLocked 两段）——护栏判定
+// 「容量护栏 + 条目安装」块收敛为 installLocked（Get 在锁外调 factory 后，
+// 落锁序列拆用 guardLocked + installEntryLocked 两段）——护栏判定
 // （registry.allowNewLocked 的 sweep-on-pressure）/overCapHits/lastSeen/
 // map 写入从 5 处人肉同步收敛到 1 处，#252「四个登记入口的护栏必须
 // 一视同仁」的不变量由构造保证。
@@ -346,6 +360,12 @@ func (kl *KeyedLimiterOf[K]) installLocked(key K, l Limiter, rate int64, hasRate
 //     的拒 nil 契约：nil 若被注册成条目，会被后续 Get 的快路径持续刷新 lastSeen
 //     ⇒ IdleTTL 永不回收（慢性泄漏），还会占住 WithMaxEntries 的名额把真 key
 //     挤出护栏（OverCapHits 增长，症状与「限流命中」不可分辨）。
+//
+// 锁序：missing 路径的 factory 在**库锁之外**调用——factory 内可安全重入本
+// 管理器（如 Len/Close/统计等会取 registry 锁的方法），不会与「消费方锁→库锁」
+// 的正常路径形成锁序倒置死锁。代价是同一 key 并发未命中时 factory 可能被并发
+// 调用多次；落锁后双重检查发现已安装则直接复用现有条目、丢弃自建实例，因此
+// 每个 key 至多安装一个实例，容量护栏/OverCapHits/回收回调口径不变。
 func (kl *KeyedLimiterOf[K]) Get(key K) Limiter {
 	entry, ok := kl.reg.lookup(key)
 	if ok {
@@ -353,24 +373,25 @@ func (kl *KeyedLimiterOf[K]) Get(key K) Limiter {
 		return entry.limiter
 	}
 
+	// 慢路径：factory 必须在库锁之外调用（锁序修复——factory 内重入本管理器
+	// 的读/写方法不应死锁；消费方自持锁与库锁的获取顺序也不再被库内锁放大）。
+	limiter := kl.factory(key)
+	if limiter == nil {
+		return nil // nil 不登记（#134），也不占容量护栏名额
+	}
+
 	kl.reg.Lock()
-	// 双重检查
+	// 双重检查：并发方可能已安装同 key 的条目，直接复用、丢弃本实例。
 	if cur, ok := kl.reg.lookupLocked(key); ok {
 		cur.lastSeen.Store(kl.now().UnixNano())
 		kl.reg.Unlock()
 		return cur.limiter
 	}
+	// 容量护栏（表满先 sweep-on-pressure，仍满计 OverCapHits 并拒绝）。
 	evicted, guardOK := kl.guardLocked(kl.now())
 	if !guardOK {
 		kl.reg.Unlock()
 		kl.reportEvicts(evicted) // 拒绝路径的回收也要可观测
-		return nil
-	}
-
-	limiter := kl.factory(key)
-	if limiter == nil {
-		kl.reg.Unlock()
-		kl.reportEvicts(evicted)
 		return nil
 	}
 	entry = kl.installEntryLocked(key, limiter, 0, false)
@@ -679,10 +700,10 @@ func (kl *KeyedLimiterOf[K]) CurrentRate(key K) (rate int64, ok bool) {
 // OverCapHits。已登记的 key 返回 false 且**不覆盖**——速率热更请走 Replace（换桶不该被
 // 护栏卡住）。l 为 nil 返回 false。
 //
-// 与 NewKeyedLimiterByFunc 互补：ByFunc 的 factory 在库内锁内被调用，消费方若在
-// factory 里读自持锁的速率状态会形成「库锁→消费方锁」与正常路径「消费方锁→库锁」的
-// 锁序倒置；「每次调用传入当前配置速率」的消费方（Nacos/DB 热更即时生效）应外部构造
-// 桶后用 Create 登记 / Replace 热更，配额回收与护栏都留在库内。
+// 与 NewKeyedLimiterByFunc 互补：Get 的 factory 已在库锁之外调用（锁序修复），
+// 但同一 key 并发未命中时可能多次调用 factory；「每次调用传入当前配置速率」的
+// 消费方（Nacos/DB 热更即时生效）仍应外部构造桶后用 Create 登记 / Replace 热更，
+// 配额回收与护栏都留在库内。
 func (kl *KeyedLimiterOf[K]) Create(key K, l Limiter) bool {
 	if l == nil {
 		return false
