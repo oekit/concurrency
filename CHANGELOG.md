@@ -1,3 +1,8 @@
+## [v0.54.0] — 2026-12-22
+
+- fix(ratelimit): KeyedLimiterOf.Get 的 factory 移出 registry 锁外调用（消除库锁→消费方锁死锁面，双检与护栏语义保持）；NewKeyedLimiter/NewKeyedLimiterOf/NewKeyedLimiterByFunc 对 nil factory 构造期 panic
+测试：factory 重入 Len/Delete/CurrentRate/Close 无死锁 + 并发同 key 单实例安装
+
 ## [v0.53.0] — 2026-12-22
 
 - BREAKING(breaker): 删除旧回调 WithBreakerRejectHandler/WithBreakerStateChangeHandler 与双路分发，只保留结构化事件 WithBreakerRejectEvent/WithBreakerStateChangeEvent
