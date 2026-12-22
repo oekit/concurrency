@@ -46,6 +46,12 @@ var ErrQueueFull = errors.New("gopool: task queue full")
 // Close 之后不再接受新任务（不再旁路执行——旁路会绕过排空等待与溢出策略）。
 var ErrPoolClosed = errors.New("gopool: pool closed")
 
+// ErrNilTask 是向池提交 nil 任务（f == nil）时返回的哨兵（判定一律用
+// errors.Is）。nil 任务不是合法任务，提交口 fail-closed 拒绝、不执行也不
+// 计入排空等待；历史实现把它与内部 ticker 唤醒信号混用（f == nil），
+// worker/drain 跳过时漏掉 wg.Done，导致 Close 永久挂死。
+var ErrNilTask = errors.New("gopool: nil task")
+
 // PoolOption 池参数。零值字段取对应默认值。
 type PoolOption struct {
 	// MaxIdleWorkers 常驻 worker 上限；超出部分即用即走（取完存量任务立即退出）。
@@ -77,8 +83,9 @@ func DefaultPoolOption() PoolOption {
 }
 
 type task struct {
-	ctx context.Context
-	f   func() // nil = ticker 唤醒信号（no-op，不计入 WaitGroup）
+	ctx  context.Context
+	f    func()
+	wake bool // 内部 ticker 唤醒信号（no-op，不计入 WaitGroup）；不再复用 f == nil 表达
 }
 
 // Pool goroutine 池。零值不可用，经 NewPool 构造；Pool 并发安全。
@@ -163,6 +170,7 @@ func NewPool(name string, opts ...PoolOption) *Pool {
 
 // Go 在池中后台执行 f。队列满时按池的 OverflowPolicy 处置：缺省 bypass
 // （回退直跑，恒返回 nil）；reject/callback 策略返回 ErrQueueFull。
+// f 为 nil 返回 ErrNilTask（不执行、不计入排空等待）。
 func (p *Pool) Go(f func()) error {
 	return p.CtxGo(context.Background(), f)
 }
@@ -178,9 +186,17 @@ func (p *Pool) Go(f func()) error {
 // 无论何种策略，队列满事件都计入 Pool.Overflows。Close 后提交返回
 // ErrPoolClosed（fail-closed：不再旁路执行，不绕过排空等待与溢出策略）。
 //
+// f == nil 返回 ErrNilTask（不执行、不占 wg 计数）；nil ctx 按 Background
+// 归一（pkg/contextx.OrBackground 全仓口径，panic 处理器与 OnOverflow 都
+// 会拿到非 nil ctx）。
+//
 // wg 计数先于入队，保证 Close 的排空等待不漏任务；拒绝/回调路径立即归减，
 // 不留悬挂计数。
 func (p *Pool) CtxGo(ctx context.Context, f func()) error {
+	ctx = contextx.OrBackground(ctx)
+	if f == nil {
+		return ErrNilTask
+	}
 	// 「检查 closed + wg.Add(1)」必须在 submitMu 内：Close 在同一把锁内置位
 	// closed，于是「Add 发生在 Wait 之前」恒成立（WaitGroup 的硬要求）。
 	p.submitMu.Lock()
@@ -320,10 +336,10 @@ func (p *Pool) runWorker() {
 	for {
 		select {
 		case t := <-p.tasks:
-			if t.f != nil {
+			if !t.wake {
 				p.runTask(t.ctx, t.f)
 			}
-			// f == nil 是 ticker 唤醒信号：不执行任务，但要落到下面的查龄逻辑
+			// wake 是 ticker 唤醒信号：不执行任务，但要落到下面的查龄逻辑
 		case <-p.closeCh:
 			// 关闭后队列可能仍有存量：清完再退，保证 Close 排空可达
 			p.drainTasks()
@@ -354,7 +370,7 @@ func (p *Pool) drainTasks() {
 	for {
 		select {
 		case t := <-p.tasks:
-			if t.f == nil {
+			if t.wake {
 				continue
 			}
 			p.runTask(t.ctx, t.f)
@@ -382,7 +398,7 @@ func (p *Pool) runTicker() {
 		}
 		p.clock.Store(now.UnixMilli())
 		select {
-		case p.tasks <- task{}:
+		case p.tasks <- task{wake: true}:
 		default:
 			// 队列满时丢弃唤醒信号：worker 处理完真实任务后照样查龄
 		}
