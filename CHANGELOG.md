@@ -1,3 +1,8 @@
+## [v0.55.0] — 2026-12-23
+
+- BREAKING(gopool): Go/CtxGo(nil) 返回 ErrNilTask，不再泄漏 WaitGroup 计数导致 Close 挂死；内部 wake 标志独立、nil ctx 归一
+fix(batch): PeriodicalExecutor idle 退出前先排空容器、Wait 在 !background 也 Flush
+
 ## [v0.54.0] — 2026-12-22
 
 - fix(ratelimit): KeyedLimiterOf.Get 的 factory 移出 registry 锁外调用（消除库锁→消费方锁死锁面，双检与护栏语义保持）；NewKeyedLimiter/NewKeyedLimiterOf/NewKeyedLimiterByFunc 对 nil factory 构造期 panic
