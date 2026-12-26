@@ -403,7 +403,7 @@ func TestGoogleBreaker_OpenStateRejectionFastPath(t *testing.T) {
 		if !errors.Is(err, ErrCircuitOpen) {
 			t.Fatalf("open state must reject, got %v", err)
 		}
-		if p.b != nil {
+		if p != nil {
 			t.Fatal("rejected call must not carry a promise")
 		}
 	}

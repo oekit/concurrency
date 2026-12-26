@@ -71,6 +71,9 @@ type Config struct {
 // Loop 一个正在运行的周期任务循环。
 type Loop struct {
 	done chan struct{}
+	// wait 轮间等待函数：缺省 retry.Wait（可被 ctx 取消打断）；
+	// 测试注入假等待即可确定性断言退避节奏，不依赖真实墙钟（#541）。
+	wait func(ctx context.Context, d time.Duration) error
 }
 
 // Run 启动周期循环，立即（或 FirstDelay 后）返回 *Loop，不阻塞调用方。
@@ -103,6 +106,12 @@ type Loop struct {
 // 入口已取消的 ctx 会被拒绝启动并打一行可定位的 warn 日志（连首跑都不执行，
 // 与 FirstDelay 路径的取消语义对齐）。
 func Run(ctx context.Context, cfg Config, fn func(ctx context.Context)) *Loop {
+	return run(ctx, cfg, fn, retry.Wait)
+}
+
+// run 为 Run 的内部实现：wait 为轮间等待函数（生产恒为 retry.Wait；测试可注入
+// 假等待做确定性退避节奏断言，#541）。
+func run(ctx context.Context, cfg Config, fn func(ctx context.Context), wait func(context.Context, time.Duration) error) *Loop {
 	// 退避档与恒定间隔档互斥（构造期 fail-fast，仓规总则①）：两个节奏源
 	// 同时设置时，静默取其一是「配置写了没生效」那类静默失效——比当场炸
 	// 掉更难查。
@@ -110,7 +119,7 @@ func Run(ctx context.Context, cfg Config, fn func(ctx context.Context)) *Loop {
 		panic("loop: Config.Backoff 与 Config.Interval 互斥——退避档自带节奏，两个节奏源同时设置属非法配置（fail-fast，仓规总则①）")
 	}
 	ctx = contextx.OrBackground(ctx)
-	l := &Loop{done: make(chan struct{})}
+	l := &Loop{done: make(chan struct{}), wait: wait}
 	async.GoSafeLabeled(cfg.Name, func() {
 		defer close(l.done)
 		if err := ctx.Err(); err != nil {
@@ -340,7 +349,7 @@ func (l *Loop) loopBackoff(ctx context.Context, cfg Config, fn func(ctx context.
 		if n < 1 {
 			n = 1
 		}
-		if err := retry.Wait(ctx, b.next(n)); err != nil {
+		if err := l.waitFor(ctx, b.next(n)); err != nil {
 			return
 		}
 		if ctx.Err() != nil {
@@ -352,6 +361,14 @@ func (l *Loop) loopBackoff(ctx context.Context, cfg Config, fn func(ctx context.
 			fails = 0
 		}
 	}
+}
+
+// waitFor 按注入的等待函数等待 d；未注入（零值 Loop）回落 retry.Wait。
+func (l *Loop) waitFor(ctx context.Context, d time.Duration) error {
+	if l.wait != nil {
+		return l.wait(ctx, d)
+	}
+	return retry.Wait(ctx, d)
 }
 
 // runOnceBackoff 执行一轮并回报本轮是否 panic 收编（= 失败信号）。

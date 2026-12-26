@@ -372,3 +372,32 @@ func TestRollingWindow_ExplicitReset(t *testing.T) {
 		t.Fatalf("sum after window expiry = %v, want 0", got)
 	}
 }
+
+// TestRollingWindow_ClockStepBackPreservesCounts #544 回归：时钟回拨跨过
+// 整数格（NTP 步进）按未跨格（offset=0）处理——窗口内已有计数保留，不再被
+// span() 负偏移分支当整窗过期清零。
+func TestRollingWindow_ClockStepBackPreservesCounts(t *testing.T) {
+	now := time.Unix(0, 0)
+	rw := NewRollingWindow[int, *Bucket[int]](
+		func() *Bucket[int] { return &Bucket[int]{} },
+		3, time.Second,
+		WithWindowClock[int, *Bucket[int]](func() time.Time { return now }),
+	)
+	rw.Add(5)
+	rw.Add(7)
+
+	total := 0
+	rw.Reduce(func(b *Bucket[int]) { total += b.Sum })
+	if total != 12 {
+		t.Fatalf("回拨前聚合 = %d, want 12", total)
+	}
+
+	now = time.Unix(0, 0).Add(-2 * time.Second) // 回拨 2s，跨过 1 个整数格
+	rw.Add(1)
+
+	total = 0
+	rw.Reduce(func(b *Bucket[int]) { total += b.Sum })
+	if total != 13 {
+		t.Fatalf("时钟回拨吞掉历史计数：Reduce 合计 = %d, want 13（回拨前 12 + 回拨后 1）", total)
+	}
+}

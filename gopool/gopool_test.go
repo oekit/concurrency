@@ -241,8 +241,14 @@ func TestPool_CloseTimeout(t *testing.T) {
 // TestDefaultPool 包级默认池基本功能与 panic 处理器注入。
 func TestDefaultPool(t *testing.T) {
 	called := make(chan struct{}, 1) // buffered：handler 发送不阻塞、不泄漏
-	old := *defaultPool.panicHandler.Load()
-	t.Cleanup(func() { defaultPool.SetPanicHandler(old) })
+	old := defaultPool.panicHandler.Load()
+	t.Cleanup(func() {
+		if old != nil {
+			defaultPool.SetPanicHandler(*old)
+		} else {
+			defaultPool.SetPanicHandler(nil)
+		}
+	})
 	SetPanicHandler(func(context.Context, any, []byte) { called <- struct{}{} })
 
 	done := make(chan struct{})

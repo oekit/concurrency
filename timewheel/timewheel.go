@@ -108,6 +108,11 @@ func WithWheelTaskExecutor(exec func(task func())) WheelOption {
 // （含 HasTimer 的应答）。重活请用 WithWheelTaskExecutor 注入执行器把触发
 // 派发出事件循环（可接 gopool），或按旧口径在 task 内自行转后台。
 //
+// task 内可安全重入 SetTimer/MoveTimer/RemoveTimer（自续订）：操作事件走
+// 非阻塞投递（eventCh 满时暂存溢出队列，任务返回后由循环重放，不丢事件，
+// #543）。HasTimer 是同步查询（等事件循环应答），task 内调用会与自身互等
+// ——事件循环被该任务占住，请勿在 task 内调用。
+//
 // 已到期未触发的任务在 Close 后丢弃（不保证触发）；配置执行器时以「交付给
 // 执行器」为已触发界（见 WithWheelTaskExecutor 的调度语义）。需要持久化/
 // 重试语义请用 github.com/oekit/timertask。
@@ -119,9 +124,15 @@ type TimingWheel struct {
 	current  int                        // 当前指针（指向"下一个要触发的槽位"减一语义，advance 时先推进）
 
 	eventCh chan opEvent
-	stopCh  chan struct{}
-	done    chan struct{}
-	closed  sync.Once
+	// 事件循环忙（例如正在同步执行到期任务）且 eventCh 缓冲已满时，send 把
+	// 事件转存到无界溢出队列并置位 overflowCh，由循环稍后重放——调用方永不
+	// 阻塞在缓冲满上（#543：任务内自续订 SetTimer 与事件循环互等死锁）。
+	overflowMu sync.Mutex
+	overflow   []opEvent
+	overflowCh chan struct{}
+	stopCh     chan struct{}
+	done       chan struct{}
+	closed     sync.Once
 
 	tickerFunc TickerFactory
 	// taskExecutor 到期任务执行器（WithWheelTaskExecutor）；nil = 缺省同步执行。
@@ -154,6 +165,7 @@ func NewTimingWheel(interval time.Duration, numSlots int, opts ...WheelOption) *
 		slots:        make([]map[*timerEntry]struct{}, numSlots),
 		timers:       make(map[any]*timerEntry),
 		eventCh:      make(chan opEvent, 64),
+		overflowCh:   make(chan struct{}, 1),
 		stopCh:       make(chan struct{}),
 		done:         make(chan struct{}),
 		tickerFunc:   o.tickerFactory,
@@ -239,10 +251,31 @@ func (tw *TimingWheel) checkKey(key any) {
 }
 
 // send 投递事件；已关闭时静默丢弃（与 Close 后任务被丢弃的语义一致）。
+//
+// 永不阻塞在满缓冲上（#543）：缓冲满说明事件循环正忙（典型：正在同步执行
+// 缺省态到期任务，而任务内重入 SetTimer 自续订——经典用法）；此时转存到
+// 无界溢出队列并通知事件循环稍后重放，任务得以返回、循环继续消费，不再与
+// 自己的任务永久互等。
 func (tw *TimingWheel) send(ev opEvent) {
 	select {
 	case tw.eventCh <- ev:
+		return
 	case <-tw.stopCh:
+		return
+	default:
+	}
+	tw.overflowMu.Lock()
+	select {
+	case <-tw.stopCh:
+		tw.overflowMu.Unlock()
+		return
+	default:
+	}
+	tw.overflow = append(tw.overflow, ev)
+	tw.overflowMu.Unlock()
+	select {
+	case tw.overflowCh <- struct{}{}:
+	default: // 已有待处理通知：循环被唤醒后会整体排空溢出队列
 	}
 }
 
@@ -265,8 +298,29 @@ func (tw *TimingWheel) loop() {
 			return
 		case ev := <-tw.eventCh:
 			tw.handleOp(ev)
+		case <-tw.overflowCh:
+			tw.drainOverflow()
 		case <-tickerC:
 			tw.advance()
+		}
+	}
+}
+
+// drainOverflow 重放溢出队列中的全部待处理事件（事件循环内调用）。
+// 每批在锁内取走当前队列、锁外逐条处理，处理期间新到的事件由下一轮
+// drainOverflow 或 overflowCh 通知接手，不丢事件。
+func (tw *TimingWheel) drainOverflow() {
+	for {
+		tw.overflowMu.Lock()
+		if len(tw.overflow) == 0 {
+			tw.overflowMu.Unlock()
+			return
+		}
+		batch := tw.overflow
+		tw.overflow = nil
+		tw.overflowMu.Unlock()
+		for _, ev := range batch {
+			tw.handleOp(ev)
 		}
 	}
 }

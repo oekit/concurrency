@@ -224,6 +224,8 @@ func (as *adaptiveShedder) maxPass() int64 {
 
 // minRt 返回窗口内最小平均响应时间（毫秒，按桶平均后取最小）；
 // 只统计有请求的桶，空窗口回退 defaultMinRt（宽松值，避免误丢弃）。
+// 非正平均 RT 的桶不参与最小值（#546）：负 RT 只可能来自时钟回拨（物理上
+// RT 非负），若被取为全窗最小值会把 maxFlight 乘积拉负、容量估计坍缩到下限 1。
 func (as *adaptiveShedder) minRt() float64 {
 	result := defaultMinRt
 
@@ -233,6 +235,9 @@ func (as *adaptiveShedder) minRt() float64 {
 		}
 
 		avg := math.Round(float64(b.Sum) / float64(b.Count))
+		if avg <= 0 {
+			return
+		}
 		if avg < result {
 			result = avg
 		}
@@ -331,16 +336,28 @@ func (as *adaptiveShedder) now() int64 {
 	return as.clock().UnixNano()
 }
 
-// Pass 回填成功：递减在途并发，并把 RT（毫秒，向上取整）与通过数写入统计窗口。
+// Pass 回填成功：递减在途并发，并把 RT（毫秒，向上取整、正下限 1ms）与通过数
+// 写入统计窗口。时钟回拨（now < start）产生的负 RT 不是物理事实，丢弃该 RT
+// 样本（通过数照常计入），不让它经 minRt 毒化 maxFlight（#546）。
 func (p *shedPromise) Pass() {
 	// #336：幂等防护——同一承诺只结算一次
 	if !p.settled.CompareAndSwap(false, true) {
 		return
 	}
-	rt := float64(p.shedder.now()-p.start) / float64(time.Millisecond)
+	elapsed := p.shedder.now() - p.start
 	p.shedder.addFlying(-1)
-	p.shedder.rtCounter.Add(int64(math.Ceil(rt)))
 	p.shedder.passCounter.Add(1)
+	if elapsed < 0 {
+		// #546：墙钟回拨（NTP 步进、VM 迁移）⇒ RT 为负不可信，丢弃 RT 样本。
+		return
+	}
+	// RT 毫秒向上取整并设正下限 1：elapsed==0（亚毫秒/假时钟未推进）若记 0
+	// 会把 minRt 拉到 0、maxFlight 坍缩到下限 1（#546 姊妹面）。
+	rtMs := int64(math.Ceil(float64(elapsed) / float64(time.Millisecond)))
+	if rtMs < 1 {
+		rtMs = 1
+	}
+	p.shedder.rtCounter.Add(rtMs)
 }
 
 // Fail 回填失败：仅递减在途并发（不产生 RT/通过统计，对齐上游）。

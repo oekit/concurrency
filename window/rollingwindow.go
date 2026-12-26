@@ -119,9 +119,17 @@ func (rw *RollingWindow[T, B]) Reset() {
 }
 
 // span 返回自 lastTime 以来跨过的桶数；超出窗口长度按整窗处理。
+//
+// 时钟回拨（now < lastTime，如 NTP 步进校正）使偏移为负（回拨跨过整数格时）：
+// 按 0（未跨格）处理——保留窗口内已有计数、不推进簿记，不把整窗当过期清零
+// （#544：此前负偏移落入 else 返回 rw.size，updateOffset 把全部桶 Reset，
+// 滑动窗口历史计数被静默吞掉）。与正向溢出（整窗过期）路径区分。
 func (rw *RollingWindow[T, B]) span() int {
 	offset := int((rw.now() - rw.lastTime) / rw.interval)
-	if 0 <= offset && offset < rw.size {
+	if offset < 0 {
+		return 0
+	}
+	if offset < rw.size {
 		return offset
 	}
 
