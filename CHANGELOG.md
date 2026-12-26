@@ -1,3 +1,9 @@
+## [v0.55.1] — 2026-12-26
+
+- gopool 跟随 async 全局 panic handler；timewheel 自续订死锁；window 时钟回拨；shedding 负/零 RT；breaker 拒绝返回 nil Promise；loop 确定性假等待（#541 #542 #543 #544 #545 #546）
+
+关联问题单：concurrency#541、concurrency#542、concurrency#543、concurrency#544、concurrency#545、concurrency#546。
+
 ## [v0.55.0] — 2026-12-23
 
 - BREAKING(gopool): Go/CtxGo(nil) 返回 ErrNilTask，不再泄漏 WaitGroup 计数导致 Close 挂死；内部 wake 标志独立、nil ctx 归一
