@@ -140,13 +140,25 @@ func TestPollEventuallyDone(t *testing.T) {
 }
 
 func TestDoExponentialBackoff(t *testing.T) {
-	var delays []time.Duration
-	last := time.Now()
-	err := Do(context.Background(), Config{Attempts: 4, Delay: 5 * time.Millisecond, Exponential: true}, func(attempt int) error {
-		if attempt > 1 {
-			delays = append(delays, time.Since(last))
+	cfg := Config{Attempts: 4, Delay: 5 * time.Millisecond, Exponential: true}
+	// 退避序列由公式面确定性钉住：5ms → 10ms → 20ms（backoff 即 Do 实跑同源）。
+	// 不用分段墙钟做严格递增比较——并行 race 负载下调度抖动会把 5ms 段拉长到
+	// 超过 10ms 段（实测 10.9ms vs 10.2ms，#551），退避公式本身没有坏。
+	for _, tc := range []struct {
+		attempt int
+		want    time.Duration
+	}{
+		{1, 5 * time.Millisecond},
+		{2, 10 * time.Millisecond},
+		{3, 20 * time.Millisecond},
+	} {
+		if got := backoff(cfg, tc.attempt, errors.New("busy")); got != tc.want {
+			t.Fatalf("第 %d 次失败后的退避 = %v，期望 %v（指数 5→10→20ms）", tc.attempt, got, tc.want)
 		}
-		last = time.Now()
+	}
+	// 实跑面只断言「Do 真的等过退避」：三段合计 5+10+20 = 35ms，下界留负载余量。
+	start := time.Now()
+	err := Do(context.Background(), cfg, func(attempt int) error {
 		if attempt < 4 {
 			return errors.New("busy")
 		}
@@ -155,15 +167,8 @@ func TestDoExponentialBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("期望成功，得到 %v", err)
 	}
-	// 指数退避：5ms → 10ms → 20ms；允许调度误差，但必须严格递增
-	if len(delays) != 3 {
-		t.Fatalf("期望 3 段退避，实际 %d", len(delays))
-	}
-	if delays[0] < 4*time.Millisecond || delays[1] < 8*time.Millisecond || delays[2] < 16*time.Millisecond {
-		t.Fatalf("指数退避未生效：%v", delays)
-	}
-	if delays[0] >= delays[1] || delays[1] >= delays[2] {
-		t.Fatalf("退避未递增：%v", delays)
+	if elapsed := time.Since(start); elapsed < 30*time.Millisecond {
+		t.Fatalf("指数退避未生效：总耗时 %v，期望 ≥ 30ms（三段合计 35ms）", elapsed)
 	}
 }
 
@@ -182,13 +187,15 @@ func TestDoExponentialCappedByMaxDelay(t *testing.T) {
 }
 
 func TestDoJitterAddsNoise(t *testing.T) {
-	// 固定 Delay + 大 Jitter：总耗时应大于纯固定间隔（3×1ms）
+	// Attempts=3 只产生 2 次退避等待（第 1、2 次失败后）；Delay=1ms + 向上抖动
+	// [0,20ms) ⇒ 总耗时下界 2×1ms。原断言按 3 次等待取 3ms，定时器粒度下实测
+	// 2.96ms 直接判红（#551）；下界按等待次数改正（≥ 2ms）。
 	start := time.Now()
 	_ = Do(context.Background(), Config{Attempts: 3, Delay: time.Millisecond, Jitter: 20 * time.Millisecond}, func(attempt int) error {
 		return errors.New("busy")
 	})
-	if elapsed := time.Since(start); elapsed < 3*time.Millisecond {
-		t.Fatalf("固定基线异常：%v", elapsed)
+	if elapsed := time.Since(start); elapsed < 2*time.Millisecond {
+		t.Fatalf("固定基线异常：%v（期望 ≥ 2ms = 2 次等待 × 1ms）", elapsed)
 	}
 }
 
