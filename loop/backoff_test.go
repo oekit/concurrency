@@ -78,43 +78,53 @@ func TestBackoffNext_OverflowSaturates(t *testing.T) {
 
 func TestLoopBackoff_GrowsAfterFailureResetsAfterSuccess(t *testing.T) {
 	// 首轮立即；连续失败 ⇒ 等待增长（50ms → 150ms）；成功 ⇒ 重置回 Initial（50ms）。
+	// 用注入的假等待记录每轮请求的退避时长（不真实 sleep、不读墙钟）：
+	// 断言的是循环实际请求的退避序列，并发测试负载下的调度延迟不再影响判据（#541）。
 	var (
-		mu     sync.Mutex
-		stamps []time.Time
+		mu    sync.Mutex
+		waits []time.Duration
 	)
+	fakeWait := func(ctx context.Context, d time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+		return nil
+	}
 	cfg := Config{
 		Name:    "backoff-test",
 		Backoff: &Backoff{Initial: 50 * time.Millisecond, Factor: 3},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	l := Run(ctx, cfg, func(context.Context) {
-		mu.Lock()
-		stamps = append(stamps, time.Now())
-		n := len(stamps)
-		mu.Unlock()
-		switch n {
+	rounds := 0
+	l := run(ctx, cfg, func(context.Context) {
+		rounds++
+		switch rounds {
 		case 1, 2:
 			panic("boom") // 连续两轮失败
 		case 4:
 			cancel() // 第四轮后停机
 		}
-	})
+	}, fakeWait)
 	l.Wait()
 
 	mu.Lock()
-	defer mu.Unlock()
-	if len(stamps) < 4 {
-		t.Fatalf("轮次不足：%d", len(stamps))
+	got := append([]time.Duration(nil), waits...)
+	mu.Unlock()
+	if len(got) < 3 {
+		t.Fatalf("退避等待次数不足：%v", got)
 	}
-	gap1 := stamps[1].Sub(stamps[0])
-	gap2 := stamps[2].Sub(stamps[1])
-	gap3 := stamps[3].Sub(stamps[2])
-	if gap2 <= gap1 {
-		t.Fatalf("失败后退避未增长：gap1=%v gap2=%v", gap1, gap2)
+	if got[0] != 50*time.Millisecond {
+		t.Fatalf("首次失败后退避 = %v，期望 50ms（Initial）", got[0])
 	}
-	if gap3 >= gap2 {
-		t.Fatalf("成功后未重置回 Initial：gap2=%v gap3=%v", gap2, gap3)
+	if got[1] != 150*time.Millisecond {
+		t.Fatalf("失败后退避未增长：gap1=%v gap2=%v，期望 150ms（Initial×Factor）", got[0], got[1])
+	}
+	if got[2] != 50*time.Millisecond {
+		t.Fatalf("成功后未重置回 Initial：gap2=%v gap3=%v，期望 50ms", got[1], got[2])
 	}
 }
 

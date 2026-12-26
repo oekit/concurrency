@@ -205,16 +205,19 @@ func newGoogleBreaker(name string, cfg breakerConfig) *googleBreaker {
 
 // allowGen 为统一放行入口：探测调度（超时回收 + 冷却期满放行半开探测）之后
 // 按状态走放行策略，返回携带代的承诺。拒绝时记一次丢弃样本并返回 ErrCircuitOpen
-// （此时不产生代，返回值为 0）。保留三返回值形态供既有调用方使用；
-// 需要拒绝来源枚举的内部路径用 allowGenWithReason（#376）。
-func (b *googleBreaker) allowGen() (googlePromise, uint64, error) {
+// （此时不产生代，返回值为 0，承诺为 nil——#545：指针形态使拒绝路径的字面
+// nil 经 Promise 接口仍为 nil，不再包装零值 googlePromise 成「非 nil 假承诺」）。
+// 保留三返回值形态供既有调用方使用；需要拒绝来源枚举的内部路径用
+// allowGenWithReason（#376）。
+func (b *googleBreaker) allowGen() (*googlePromise, uint64, error) {
 	p, gen, _, err := b.allowGenWithReason()
 	return p, gen, err
 }
 
 // allowGenWithReason 同 allowGen，额外返回拒绝来源（RejectReasonOpen /
-// RejectReasonHalfOpen）；err == nil 时该返回值无意义（忽略）。
-func (b *googleBreaker) allowGenWithReason() (googlePromise, uint64, RejectReason, error) {
+// RejectReasonHalfOpen）；err == nil 时该返回值无意义（忽略）。拒绝时返回
+// (nil, 0, reason, ErrCircuitOpen)。
+func (b *googleBreaker) allowGenWithReason() (*googlePromise, uint64, RejectReason, error) {
 	now := b.clock().UnixNano()
 
 	b.mu.Lock()
@@ -238,7 +241,7 @@ func (b *googleBreaker) allowGenWithReason() (googlePromise, uint64, RejectReaso
 		b.setStateLocked(stateHalfOpen) // 上报 open→half-open（开始探测，#351）
 		b.mu.Unlock()
 		b.lastPass.Store(now)
-		return googlePromise{b: b, gen: gen, probe: true}, gen, RejectReasonOpen, nil
+		return &googlePromise{b: b, gen: gen, probe: true}, gen, RejectReasonOpen, nil
 	}
 	// gen 在下方 #328 复核点统一读取(此处预读会成 ineffectual 死赋值)
 	st := b.state
@@ -287,7 +290,7 @@ func (b *googleBreaker) allowGenWithReason() (googlePromise, uint64, RejectReaso
 	b.mu.Unlock()
 	if st == stateClosed {
 		// closed 态：预算内全量放行（速率型触发已由上面的判定接管）
-		return googlePromise{b: b, gen: gen}, gen, RejectReasonOpen, nil
+		return &googlePromise{b: b, gen: gen}, gen, RejectReasonOpen, nil
 	}
 
 	// open/half-open 放行策略（#25 语义修正）：熔断期流量收敛到探测级——
@@ -303,18 +306,20 @@ func (b *googleBreaker) allowGenWithReason() (googlePromise, uint64, RejectReaso
 	// 反向则由 force-pass 的成功替真探测关闸。观察哨流量由 open 态的 forcePass
 	// 节奏承担，half-open 只等探测回报。
 	if st == stateOpen && b.tryForcePass(now) {
-		return googlePromise{b: b, gen: gen}, gen, RejectReasonOpen, nil
+		return &googlePromise{b: b, gen: gen}, gen, RejectReasonOpen, nil
 	}
 	reason := RejectReasonOpen
 	if st == stateHalfOpen {
 		reason = RejectReasonHalfOpen
 	}
 	b.markDrop()
-	return googlePromise{}, 0, reason, ErrCircuitOpen
+	// 拒绝：返回字面 nil（#545）——此前返回 googlePromise{} 零值，经 Promise
+	// 接口后非 nil（typed-nil），调用方 p != nil 判真、回填 Pass/Fail 即 panic。
+	return nil, 0, reason, ErrCircuitOpen
 }
 
 // allow 判定放行并返回承诺；拒绝时返回 ErrCircuitOpen。等价于 AllowGen 丢弃返回的代。
-func (b *googleBreaker) allow() (googlePromise, error) {
+func (b *googleBreaker) allow() (*googlePromise, error) {
 	p, _, err := b.allowGen()
 	return p, err
 }

@@ -164,7 +164,9 @@ func NewPool(name string, opts ...PoolOption) *Pool {
 		maxage:  opt.WorkerMaxAge.Milliseconds(),
 		closeCh: make(chan struct{}),
 	}
-	p.SetPanicHandler(nil) // 装载默认处理器
+	// panicHandler 保持 nil（不预存缺省处理器）：recoverRun 的 async 全局
+	// 回退分支才真实可达（#338/#542）——async.SetPanicHandler 注入的处理器
+	// 对任何未显式 SetPanicHandler 的池（含本构造的池与包级默认池）生效。
 	return p
 }
 
@@ -244,13 +246,13 @@ func (p *Pool) CtxGo(ctx context.Context, f func()) error {
 // 信号，非零可告警。进程内累计口径（只增不减、无重置）。
 func (p *Pool) Overflows() int64 { return p.overflows.Load() }
 
-// SetPanicHandler 设置 panic 处理器；nil 恢复默认（标准库 log）。
+// SetPanicHandler 设置池级 panic 处理器；nil 清除显式设置、恢复跟随 async
+// 全局（async.SetPanicHandler 注入的处理器，缺省标准库 log）——与
+// async.SetPanicHandler(nil) 的「恢复默认」同口径（#165/#542）。
+// 未显式设置过的池（NewPool 新建池与包级默认池）的回退路径见 recoverRun。
 func (p *Pool) SetPanicHandler(h PanicHandler) {
 	if h == nil {
-		def := PanicHandler(func(ctx context.Context, r any, stack []byte) {
-			log.Printf("[gopool:%s] panic recovered: %v\n%s", p.name, r, string(stack))
-		})
-		p.panicHandler.Store(&def)
+		p.panicHandler.Store(nil)
 		return
 	}
 	p.panicHandler.Store(&h)
@@ -427,7 +429,7 @@ func Go(f func()) error { return defaultPool.Go(f) }
 // CtxGo 在默认池中后台执行 f。溢出处置见 Pool.CtxGo（缺省 bypass 恒 nil）。
 func CtxGo(ctx context.Context, f func()) error { return defaultPool.CtxGo(ctx, f) }
 
-// SetPanicHandler 设置默认池的 panic 处理器。
+// SetPanicHandler 设置默认池的 panic 处理器；nil 清除显式设置（跟随 async 全局）。
 func SetPanicHandler(h PanicHandler) { defaultPool.SetPanicHandler(h) }
 
 // CurrentWorkers 返回默认池当前存活 worker 数。

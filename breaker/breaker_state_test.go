@@ -976,7 +976,7 @@ func TestState_OpenForcePassReportIsNormalSample(t *testing.T) {
 	if gen != 0 {
 		t.Fatalf("force-pass gen = %d, want 0 (generation advances only on probe grants)", gen)
 	}
-	if gp := p.(googlePromise); gp.probe {
+	if gp := p.(*googlePromise); gp.probe {
 		t.Fatal("force-pass promise must not carry the probe marker")
 	}
 
@@ -1014,7 +1014,7 @@ func TestState_ProbePromiseCarriesProbeFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closed grant err = %v", err)
 	}
-	if gp := p.(googlePromise); gp.probe {
+	if gp := p.(*googlePromise); gp.probe {
 		t.Fatal("closed-state grant must not carry the probe marker")
 	}
 	p.Pass()
@@ -1028,7 +1028,7 @@ func TestState_ProbePromiseCarriesProbeFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("force-pass grant err = %v", err)
 	}
-	if gp := p.(googlePromise); gp.probe {
+	if gp := p.(*googlePromise); gp.probe {
 		t.Fatal("force-pass grant must not carry the probe marker")
 	}
 	p.Fail()
@@ -1039,7 +1039,7 @@ func TestState_ProbePromiseCarriesProbeFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe grant err = %v", err)
 	}
-	if gp := p.(googlePromise); !gp.probe {
+	if gp := p.(*googlePromise); !gp.probe {
 		t.Fatal("probe grant must carry the probe marker")
 	}
 	p.Pass()

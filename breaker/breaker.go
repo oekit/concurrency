@@ -598,8 +598,10 @@ func (cb *circuitBreaker) Allow(ctx context.Context) (Promise, error) {
 	p, _, reason, err := cb.gb.allowGenWithReason()
 	if err != nil {
 		cb.reportReject(reason)
+		// #545：拒绝返回字面 nil（*googlePromise 形态），避免 typed-nil 接口。
+		return nil, err
 	}
-	return p, err
+	return p, nil
 }
 
 // AllowGen 同 Allow，额外返回本次放行的代（GenBreaker 扩展接口）；
@@ -612,8 +614,10 @@ func (cb *circuitBreaker) AllowGen(ctx context.Context) (Promise, uint64, error)
 	p, gen, reason, err := cb.gb.allowGenWithReason()
 	if err != nil {
 		cb.reportReject(reason)
+		// #545：godoc 承诺拒绝返回 (nil, 0, ErrCircuitOpen) —— 字面 nil。
+		return nil, 0, err
 	}
-	return p, gen, err
+	return p, gen, nil
 }
 
 // SuccessGen 按代回填成功（GenBreaker 扩展接口）。
