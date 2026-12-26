@@ -1,3 +1,9 @@
+## [v0.55.2] — 2026-12-26
+
+- 修复 retry 测试 flaky：TestDoExponentialBackoff 改纯函数断言退避序列、TestDoJitterAddsNoise 下界改为 2 次等待（#551）
+
+关联问题单：concurrency#551。
+
 ## [v0.55.1] — 2026-12-26
 
 - gopool 跟随 async 全局 panic handler；timewheel 自续订死锁；window 时钟回拨；shedding 负/零 RT；breaker 拒绝返回 nil Promise；loop 确定性假等待（#541 #542 #543 #544 #545 #546）
