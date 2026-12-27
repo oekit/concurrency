@@ -16,7 +16,7 @@ import (
 // 退避序列（逐条钉死）：
 //
 //   - 第 n 次**连续失败**后的等待时长 = Initial * Factor^(n-1)，封顶 Max；
-//   - Factor <= 1 视为 1（固定间隔，不增长）；
+//   - Factor <= 1 视为 1（固定间隔，不增长；计算 O(1)，不随 n 扫描，#559）；
 //   - Max <= 0 = 不封顶；
 //   - Initial <= 0 视为 0（不等待）；
 //   - 抖动：注入 [Backoff.Jitter] 后，实际等待 = 计算值 * (0.5 + 0.5*随机数)
@@ -55,15 +55,21 @@ func (b *Backoff) next(n int) time.Duration {
 		factor = 1
 	}
 	d := float64(b.Initial)
-	for i := 1; i < n; i++ {
-		if b.Max > 0 && d >= float64(b.Max) {
-			d = float64(b.Max)
-			break
-		}
-		d *= factor
-		if math.IsInf(d, 1) || d > float64(math.MaxInt64) {
-			d = float64(math.MaxInt64)
-			break
+	// factor<=1（固定间隔，含零值 Factor 钳到 1）已短路：d 恒为 Initial，增长循环的
+	// 三个 break 条件（Max 封顶/Inf/MaxInt64）全部不可达 ⇒ 此前跑满 n-1 次乘法是
+	// O(n) 空转；而 loopBackoff 的 fails 无上界 ⇒ 长驻失败循环累计 O(n²)（#559）。
+	// 与 retry 退避的封顶/溢出短路口径对齐：固定间隔档直接 O(1) 取值。
+	if factor > 1 {
+		for i := 1; i < n; i++ {
+			if b.Max > 0 && d >= float64(b.Max) {
+				d = float64(b.Max)
+				break
+			}
+			d *= factor
+			if math.IsInf(d, 1) || d > float64(math.MaxInt64) {
+				d = float64(math.MaxInt64)
+				break
+			}
 		}
 	}
 	if b.Max > 0 && d > float64(b.Max) {
