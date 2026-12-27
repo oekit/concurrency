@@ -105,6 +105,10 @@ type Loop struct {
 //
 // 入口已取消的 ctx 会被拒绝启动并打一行可定位的 warn 日志（连首跑都不执行，
 // 与 FirstDelay 路径的取消语义对齐）。
+//
+// fn 为 nil 直接 panic（配置错误启动即暴露：与同入口对非法配置的 fail-fast
+// 口径一致，RunBackground 经 Run 自动继承；不得放行成「每轮一次 panic 上报、
+// 循环直到 ctx 到期才退出」的 panic 流，#563）。
 func Run(ctx context.Context, cfg Config, fn func(ctx context.Context)) *Loop {
 	return run(ctx, cfg, fn, retry.Wait)
 }
@@ -117,6 +121,14 @@ func run(ctx context.Context, cfg Config, fn func(ctx context.Context), wait fun
 	// 掉更难查。
 	if cfg.Backoff != nil && cfg.Interval > 0 {
 		panic("loop: Config.Backoff 与 Config.Interval 互斥——退避档自带节奏，两个节奏源同时设置属非法配置（fail-fast，仓规总则①）")
+	}
+	// fn 为 nil 恒为编程错误（没有合法用法）：此前不校验 ⇒ 循环照常启动，首轮
+	// 即触发 nil 调用 panic，被 RunSafeLabeled 收编上报后循环仍存活，每个间隔
+	// 再来一次带堆栈的 panic 流，直到 ctx 到期（#563）。与同入口的配置校验、
+	// 同仓 async.Supervise 对 nil loop 的 fail-fast 口径对齐（RunBackground 经
+	// Run 自动继承）。
+	if fn == nil {
+		panic("loop: fn must not be nil")
 	}
 	ctx = contextx.OrBackground(ctx)
 	l := &Loop{done: make(chan struct{}), wait: wait}
