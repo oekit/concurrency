@@ -548,14 +548,30 @@ type googlePromise struct {
 	// 恒为 false。report 按本标记（而非代相等）识别探测回报（#156/#162/#172）：
 	// 即使某次普通放行与挂起探测同代，也只有真正的探测发起者能驱动状态迁移。
 	probe bool
+	// settled 为幂等标记（#561，对齐 shedPromise 的 #336 修复）：契约是「二选一回填
+	// 结果」，但「defer p.Fail() 兜底 + 成功后 p.Pass()」这类防御性写法会回填两次。
+	// 此前两次都落账 ⇒ 全成功的下游被记成「一成一败」（窗口双计、公式很快转正 ⇒
+	// 把全部成功的流量打成熔断），half-open 探测成功关闸后再 Fail 还会按普通失败
+	// 样本落账。第二次及以后的 Pass/Fail no-op（CAS 抢占结算权）。
+	settled atomic.Bool
 }
 
 // Pass 告知熔断器本次调用成功（按代与放行时的探测标记回报）。
-func (p googlePromise) Pass() {
+// 指针接收者：settled 的 CAS 必须作用在承诺本体上（值接收者只改副本）。
+func (p *googlePromise) Pass() {
+	// #561：幂等防护——同一承诺只结算一次
+	if !p.settled.CompareAndSwap(false, true) {
+		return
+	}
 	p.b.report(p.gen, p.probe, true)
 }
 
 // Fail 告知熔断器本次调用失败（按代与放行时的探测标记回报）。
-func (p googlePromise) Fail() {
+// 指针接收者：同 Pass。
+func (p *googlePromise) Fail() {
+	// #561：幂等防护——同一承诺只结算一次
+	if !p.settled.CompareAndSwap(false, true) {
+		return
+	}
 	p.b.report(p.gen, p.probe, false)
 }
