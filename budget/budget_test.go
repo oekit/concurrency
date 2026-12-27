@@ -305,3 +305,50 @@ func TestNoBareOptionType(t *testing.T) {
 			strings.Join(offenders, "\n"))
 	}
 }
+
+// TestNewLedger_NegativeCapPanics 回归测试（#560）：NewLedger 曾对负上限零校验——
+// 超限判据 n > cap-used 在 cap<0 时对 n=0 也成立 ⇒ 零消耗被判 ErrOverBudget、
+// 内容入档、占用 Ref 名额，而 Used 恒 0（账实分离）。对齐家族 fail-fast 口径：
+// 构造期对 cap<0 panic；cap==0 是合法的「零配额」语义，保留。
+func TestNewLedger_NegativeCapPanics(t *testing.T) {
+	cases := []struct {
+		name string
+		caps map[Dimension]int64
+	}{
+		{"single-negative", map[Dimension]int64{"bytes": -5}},
+		{"mixed-sign", map[Dimension]int64{"bytes": 10, "calls": -1}},
+		{"negative-with-zero", map[Dimension]int64{"off": 0, "bad": -1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("NewLedger 对负上限必须 panic（配置错误启动即暴露）")
+				}
+			}()
+			NewLedger(c.caps)
+		})
+	}
+}
+
+// TestConsume_ZeroCapZeroAmountNotOver 钉住 cap==0 的合法语义（#560 边界）：
+// 零配额维度上 n=0 的零消耗仍不超限（不应入档），n>0 一律超限。
+func TestConsume_ZeroCapZeroAmountNotOver(t *testing.T) {
+	l := NewLedger(map[Dimension]int64{"off": 0})
+
+	ref, err := l.Consume("off", 0, []byte("zero-cost-payload"))
+	if err != nil || ref != 0 {
+		t.Fatalf("零配额维度上 n=0 的零消耗不应超限：ref=%d err=%v", ref, err)
+	}
+	if used := l.Used("off"); used != 0 {
+		t.Fatalf("used = %d, want 0", used)
+	}
+	if _, ok := l.Get(1); ok {
+		t.Fatal("零消耗不应产生存档")
+	}
+
+	ref, err = l.Consume("off", 1, []byte("payload"))
+	if !errors.Is(err, ErrOverBudget) || ref == 0 {
+		t.Fatalf("零配额维度上的正消耗必须超限并入档：ref=%d err=%v", ref, err)
+	}
+}

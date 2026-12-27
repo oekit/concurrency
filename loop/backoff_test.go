@@ -26,6 +26,40 @@ func TestBackoffNext_FactorOneIsFixedInterval(t *testing.T) {
 	}
 }
 
+// TestBackoffNext_FixedIntervalIsConstantTime 回归测试（#559）：Factor<=1（固定
+// 间隔，含零值 Factor 钳到 1）时 next 必须 O(1) 短路——此前增长循环的三个 break
+// 条件全部不可达，跑满 n-1 次 float 乘法是 O(n)；而 loopBackoff 的 fails 无上界
+// ⇒ 持续失败的循环累计 O(n²)。判据：n=1<<30 在 O(n) 实现下要跑约 10⁹ 次乘法
+// （秒级），短路后是常数时间。
+func TestBackoffNext_FixedIntervalIsConstantTime(t *testing.T) {
+	const (
+		hugeN  = 1 << 30
+		budget = 500 * time.Millisecond
+	)
+	cases := []struct {
+		name string
+		b    Backoff
+		want time.Duration
+	}{
+		{"zero-factor-clamped-to-1", Backoff{Initial: time.Millisecond}, time.Millisecond},
+		{"factor-1", Backoff{Initial: 2 * time.Second, Factor: 1}, 2 * time.Second},
+		{"factor-below-1-max-clamps", Backoff{Initial: 3 * time.Second, Factor: 0.5, Max: time.Second}, time.Second},
+		{"factor-below-1-max-above-initial", Backoff{Initial: 3 * time.Second, Factor: -2, Max: time.Hour}, 3 * time.Second},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			start := time.Now()
+			got := c.b.next(hugeN)
+			if elapsed := time.Since(start); elapsed > budget {
+				t.Fatalf("next(%d) 耗时 %v（> %v）：固定间隔档仍在 O(n) 扫描（#559）", hugeN, elapsed, budget)
+			}
+			if got != c.want {
+				t.Fatalf("next(%d) = %v，期望 %v", hugeN, got, c.want)
+			}
+		})
+	}
+}
+
 func TestBackoffNext_MaxClampsBeforeJitter(t *testing.T) {
 	// 抖动作用在封顶后的值上：实际等待不会越过 Max 的硬上限。
 	j := 1.0

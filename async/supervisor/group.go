@@ -115,7 +115,6 @@ func WithGroupOnGiveUp(hook func(id string, cause error)) GroupOption {
 //	g := supervisor.NewGroup(ctx, func(b Bot) string { return fmt.Sprintf("%d:%s", b.ID, b.Token) },
 //	    func(ctx context.Context, b Bot) error { return b.Run(ctx) }, // 常驻，ctx 取消后返回
 //	    supervisor.WithGroupTask("bot"),
-//	    supervisor.WithGroupValid(func(b Bot) bool { return b.Token != "" }),
 //	)
 //	defer g.Wait() // 配合 Stop 做排水
 //	loop.Run(ctx, loop.Config{Interval: 30 * time.Second}, func(ctx context.Context) {
@@ -123,7 +122,15 @@ func WithGroupOnGiveUp(hook func(id string, cause error)) GroupOption {
 //	    if err != nil {
 //	        return // 拉不到目标集就保持现状，别把全部循环停掉
 //	    }
-//	    g.Reconcile(bots)
+//	    // 规格不完整的目标由调用方在传给 Reconcile 前过滤掉（库不提供 Valid 开关：
+//	    // 目标从集合里消失就是「停掉」的唯一语义，过滤掉 = 让对齐全停它）
+//	    live := make([]Bot, 0, len(bots))
+//	    for _, b := range bots {
+//	        if b.Token != "" {
+//	            live = append(live, b)
+//	        }
+//	    }
+//	    g.Reconcile(live)
 //	})
 type Group[T any] struct {
 	ctx    context.Context

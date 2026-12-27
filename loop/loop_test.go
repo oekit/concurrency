@@ -226,6 +226,32 @@ func TestRun_PreCanceledCtxSkipsAndWarns(t *testing.T) {
 // TestRunBackground_RunsOnProcessContext RunBackground 的生命周期挂进程级 ctx
 // （#154 脚枪的根治形态）：不随调用方函数返回/局部 ctx 取消而退役，持续按
 // Interval 运行。
+// TestRun_NilFnPanics 回归测试（#563）：fn == nil 是编程错误，必须在构造期
+// fail-fast panic（与同入口 Backoff+Interval 互斥校验、同仓 async.Supervise 对
+// nil loop 的 panic 同口径）——不得放行成「每轮一次 panic 上报、循环直到 ctx
+// 到期才退出」的 panic 流。RunBackground 经 Run 继承同一校验。
+func TestRun_NilFnPanics(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		cfg  Config
+	}{
+		{"interval", Config{Name: "nil-fn", Interval: time.Millisecond}},
+		{"backoff", Config{Name: "nil-fn", Backoff: &Backoff{Initial: time.Millisecond}}},
+		{"zero-config", Config{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("Run(nil fn) 必须在构造期 panic（不得启动循环）")
+				}
+			}()
+			Run(ctx, c.cfg, nil)
+		})
+	}
+}
+
 func TestRunBackground_RunsOnProcessContext(t *testing.T) {
 	var n atomic.Int32
 	_ = RunBackground(Config{Interval: 20 * time.Millisecond, Name: "bg-probe"}, func(context.Context) {

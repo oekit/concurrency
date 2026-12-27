@@ -11,6 +11,7 @@ package budget
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -64,6 +65,11 @@ func WithClock(now func() time.Time) BudgetOption {
 
 // NewLedger 创建记账器。caps 是各维度预算上限（拷贝存储，调用方后续修改
 // 无影响）；未声明的维度不限量（仅记账语义不存在，不会误拦）。
+//
+// caps 值 < 0 直接 panic（配置错误启动即暴露——对齐 NewTokenBucket /
+// NewSlidingWindow 家族口径，#560：负上限下超限判据 n > cap-used 对 n=0 也
+// 成立 ⇒ 零消耗被判 ErrOverBudget 并入档、Used 恒 0，账实分离）；cap == 0 是
+// 合法的「零配额」语义（n > 0 的消耗一律超限，n == 0 的零消耗照常通过）。
 func NewLedger(caps map[Dimension]int64, opts ...BudgetOption) *Ledger {
 	l := &Ledger{
 		caps:     make(map[Dimension]int64, len(caps)),
@@ -73,6 +79,12 @@ func NewLedger(caps map[Dimension]int64, opts ...BudgetOption) *Ledger {
 		now:      time.Now,
 	}
 	for d, cap := range caps {
+		if cap < 0 {
+			// 负上限没有合法语义（#560）：cap < 0 时判据 n > cap-used 对 n=0 也成立
+			// ⇒ 零消耗被判超预算、内容入档、占用 Ref 名额，而 Used 恒 0（账实分离）。
+			// 配置面漏负号必须在构造期当场暴露，不得静默。
+			panic(fmt.Sprintf("budget: NewLedger cap for dimension %q must be >= 0, got %d", d, cap))
+		}
 		l.caps[d] = cap
 	}
 	for _, opt := range opts {
