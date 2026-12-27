@@ -1,3 +1,9 @@
+## [v0.55.4] — 2026-12-28
+
+- fix(ratelimit): Realert.Alert 锁内快照 count，消除解锁后读共享字段的 data race（#569）
+
+关联问题单：concurrency#569。
+
 ## [v0.55.3] — 2026-12-27
 
 - ratelimit: AllowWithRate 慢路径补 installSeq 护栏，速率翻转竞态不再被旧速率满桶覆盖（#556）
