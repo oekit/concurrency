@@ -1,3 +1,15 @@
+## [v0.55.3] — 2026-12-27
+
+- ratelimit: AllowWithRate 慢路径补 installSeq 护栏，速率翻转竞态不再被旧速率满桶覆盖（#556）
+- ratelimit: AllowWithRetryAfter 探测分支对齐 probeAllow，零等待回退保守重试值（#557）
+- async/supervisor: Group 用法示例去掉不存在的 WithGroupValid，新增编译钉子测试（#558）
+- loop: 固定间隔 Backoff O(1) 短路，消除长驻失败循环 O(n²) 扫描（#559）
+- budget: NewLedger 构造期拒绝负上限（panic fail-fast）（#560）
+- breaker: googlePromise 补 settled 幂等结算，重复 Pass/Fail 只落一笔（#561）
+- loop: Run/RunBackground 构造期对 nil fn panic fail-fast（#563）
+
+关联问题单：concurrency#556、concurrency#557、concurrency#558、concurrency#559、concurrency#560、concurrency#561、concurrency#563。
+
 ## [v0.55.2] — 2026-12-26
 
 - 修复 retry 测试 flaky：TestDoExponentialBackoff 改纯函数断言退避序列、TestDoJitterAddsNoise 下界改为 2 次等待（#551）
