@@ -115,16 +115,22 @@ func WithGroupOnGiveUp(hook func(id string, cause error)) GroupOption {
 //	g := supervisor.NewGroup(ctx, func(b Bot) string { return fmt.Sprintf("%d:%s", b.ID, b.Token) },
 //	    func(ctx context.Context, b Bot) error { return b.Run(ctx) }, // 常驻，ctx 取消后返回
 //	    supervisor.WithGroupTask("bot"),
-//	    supervisor.WithGroupValid(func(b Bot) bool { return b.Token != "" }),
 //	)
-//	defer g.Wait() // 配合 Stop 做排水
 //	loop.Run(ctx, loop.Config{Interval: 30 * time.Second}, func(ctx context.Context) {
 //	    bots, err := loadBots(ctx)
 //	    if err != nil {
 //	        return // 拉不到目标集就保持现状，别把全部循环停掉
 //	    }
-//	    g.Reconcile(bots)
-//	})
+//	    // 目标是否有效由调用方判断。传给 Reconcile 的是过滤后的完整目标集。
+//	    valid := make([]Bot, 0, len(bots))
+//	    for _, b := range bots {
+//	        if b.Token != "" {
+//	            valid = append(valid, b)
+//	        }
+//	    }
+//	    g.Reconcile(valid)
+//	}).Wait() // 等待 ctx 取消，对齐循环退出后再排水
+//	g.Wait()
 type Group[T any] struct {
 	ctx    context.Context
 	cancel context.CancelFunc
