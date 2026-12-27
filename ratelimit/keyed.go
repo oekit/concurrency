@@ -427,8 +427,8 @@ func (kl *KeyedLimiterOf[K]) AllowN(key K, n int) bool {
 // 探测语义：被拒请求不会自我消耗配额，避免放大限流（429 + Retry-After 场景）。
 // TokenBucket / SlidingWindow 均支持真实探测（#246——滑窗此前恒回 wait=0，
 // 429 + Retry-After: 0 直接引发重试风暴）；自定义实现未提供 RetryAfter、或
-// 探测报告「限流器本身不可用」时，回退 WithOverCapRetryAfter 的保守建议值，
-// 绝不静默回 0。
+// 探测报告「限流器本身不可用」/ 探测自相矛盾地回 wait<=0（刚拒绝却说立即可用，
+// #557）时，回退 WithOverCapRetryAfter 的保守建议值，绝不静默回 0。
 func (kl *KeyedLimiterOf[K]) AllowWithRetryAfter(key K) (wait time.Duration, ok bool) {
 	l := kl.Get(key)
 	if l == nil {
@@ -437,10 +437,14 @@ func (kl *KeyedLimiterOf[K]) AllowWithRetryAfter(key K) (wait time.Duration, ok 
 	if l.Allow() {
 		return 0, true
 	}
-	if wait, probeOK := peekRetryAfter(l); probeOK {
+	// probeOK=true 但 wait<=0 是**自相矛盾**的探测结果（限流器刚拒绝了本次放行，
+	// 却说「立刻可重试」）——照抄它会让拒绝带着 wait=0 返回，违反「绝不静默回
+	// 0」的承诺（429 + Retry-After: 0 ⇒ 客户端立即重试再被打回，重试风暴）。
+	// 这类结果按「探测不可用」处理，回退保守建议值（与 probeAllow 同款，#557）。
+	if wait, probeOK := peekRetryAfter(l); probeOK && wait > 0 {
 		return wait, false
 	}
-	return kl.retryAfter, false // 不可探测/限流器不可用：保守建议，不回 0
+	return kl.retryAfter, false // 不可探测/限流器不可用/探测回 0：保守建议，不回 0
 }
 
 // Replace 将指定 key 的限流器替换为新实例（速率热更）。
@@ -515,7 +519,11 @@ func (kl *KeyedLimiterOf[K]) ReplaceIfChanged(key K, rate int64, l Limiter) bool
 // 语义细节：
 //   - newBucket 只在真正需要（重）建桶时调用，且在**库锁之外**执行（对齐 #33 的
 //     锁序结论：消费方闭包里读自持锁的速率状态不会倒置）；并发下两方同时过慢路径
-//     可能多建一次桶，落锁比对后只有一方真正安装——多余的桶被丢弃，无正确性影响；
+//     可能多建一次桶，落锁比对后只有一方真正安装，其余调用方复用库内现桶（多余的
+//     桶被丢弃）。比对不只看「速率相同」：建桶在锁外 ⇒ 期间别的请求可能按新速率
+//     装好了库内桶，此时以安装序号（installSeq）判「库内条目是否更新」——更新的
+//     意图胜出，在飞的旧速率请求让位现桶，不得用旧配额的满桶覆盖回去（覆盖 ⇒
+//     满桶重置 + 旧速率放行 = 限流放松方向，#449/#556）；
 //   - newBucket 返回 nil：返回 false 不登记（对齐 Get 拒 nil 契约——nil 条目会
 //     占护栏名额且永不被空闲回收）；
 //   - key 未登记且表满：护栏拒绝（计一次 OverCapHits）返回 false；
@@ -540,15 +548,29 @@ func (kl *KeyedLimiterOf[K]) AllowWithRate(key K, rate int64, newBucket func() L
 	kl.reg.RUnlock()
 
 	// 慢路径：锁外建桶，落锁比对安装（竞态方以库内元数据为准）
+	//
+	// 换速窗口（#556，同 #449）：建桶在锁外 ⇒ 这段时间里别的请求可能按**新速率**
+	// 装好了库内桶。此时若本请求拿**旧速率**的桶覆盖回去，被降档惩治的 key 就能借
+	// 在飞窗口反复拿到满桶（限流**放松**方向）。用安装序号判定「库内条目是否比本地
+	// 桶新」：序号更大 ⇒ 以库内为准（不覆盖），与快路径命中分支的处理对齐。
+	seqBefore := kl.installSeq.Load()
 	l := newBucket()
 	if l == nil {
 		return false
 	}
 	kl.reg.Lock()
-	if cur, hit := kl.reg.lookupLocked(key); hit && cur.hasRate && cur.rate == rate {
+	cur, hit := kl.reg.lookupLocked(key)
+	if hit && cur.hasRate && cur.rate == rate {
 		cur.lastSeen.Store(kl.now().UnixNano())
 		kl.reg.Unlock()
 		return cur.limiter.Allow() // 竞态方已装好同速率桶，白建的那只丢弃
+	}
+	if hit && cur.hasRate && cur.installSeq > seqBefore {
+		// 库内条目是本请求建桶**期间**装上的（更新的意图）⇒ 以库内为准，
+		// 不用旧配额的桶覆盖（#556：覆盖 ⇒ 满桶重置 + 旧速率放行 = 限流放松）。
+		cur.lastSeen.Store(kl.now().UnixNano())
+		kl.reg.Unlock()
+		return cur.limiter.Allow()
 	}
 	ok, evicted := kl.installLocked(key, l, rate, true)
 	kl.reg.Unlock()
@@ -579,7 +601,8 @@ func (kl *KeyedLimiterOf[K]) AllowWithRate(key K, rate int64, newBucket func() L
 //     wait 取桶的真实探测值（探测不可用时回退 WithOverCapRetryAfter，绝不静默 0）。
 //
 // 与既有入口的关系：
-//   - AllowWithRate：本入口的子集（少了 wait 与 overCap），判定口径一致；
+//   - AllowWithRate：本入口的子集（少了 wait 与 overCap），判定口径一致
+//     （含换速在飞窗口的安装序号护栏，#449/#556 同源）；
 //   - AllowWithRetryAfter：不带速率元数据的固定配额入口（桶由 factory 建）；
 //   - ReplaceIfChanged / CurrentRate：**签名不变**（additive），但动态配额消费方
 //     应改走本入口——反解二义的胶水由此退役。

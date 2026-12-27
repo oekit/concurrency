@@ -81,3 +81,50 @@ func TestKeyedLimiter_ProbeAllow_ZeroWait_FallsBackToRetryAfter(t *testing.T) {
 		t.Fatalf("wait = %v, want %v（探测回 0 必须回退保守建议值，不得静默回 0）", wait, retryWait)
 	}
 }
+
+// TestKeyedLimiter_AllowWithRate_RateFlipRace_KeepsLibraryRate 钉 #556：旧入口
+// AllowWithRate 的慢路径同样要有安装序号护栏（#449 只修了组合入口）。交错同
+// TestKeyedLimiter_RateFlipRace_KeepsLibraryRate：A（rate=6000）在锁外建桶期间，
+// B 按新速率 60 先装库；A 落锁后必须让位现桶、按新速率判定，不得用旧配额满桶
+// 覆盖回去（覆盖 = 满桶重置 + 旧速率放行 = 限流放松方向）。
+func TestKeyedLimiter_AllowWithRate_RateFlipRace_KeepsLibraryRate(t *testing.T) {
+	kl := NewKeyedLimiterOf[string](func() Limiter { return NewTokenBucket(6000, 6000) })
+	defer kl.Close(context.Background())
+
+	// 库内尚无 "k" ⇒ A 走慢路径（建桶在锁外）
+	got := kl.AllowWithRate("k", 6000, func() Limiter {
+		// B：热更降档 6000→60，在 A 建桶期间抢先装库（burst=1 ⇒ B 自己的
+		// Allow 就把唯一令牌用掉）
+		if !kl.AllowWithRate("k", 60, func() Limiter {
+			return NewTokenBucket(60, 1)
+		}) {
+			t.Error("B 的降档（6000→60）应放行")
+		}
+		return NewTokenBucket(6000, 6000) // A 的旧速率满桶
+	})
+	if got {
+		t.Fatal("A 必须按新速率（60）被判定：库内桶已被 B 用尽 ⇒ 应拒绝，却放行了（旧速率满桶覆盖了新桶）")
+	}
+	rate, rok := kl.CurrentRate("k")
+	if !rok || rate != 60 {
+		t.Fatalf("库内生效速率 = %d(ok=%v), want 60（旧速率的在飞请求不得覆盖新桶）", rate, rok)
+	}
+}
+
+// TestKeyedLimiter_AllowWithRetryAfter_ZeroWait_FallsBackToRetryAfter 钉 #557：
+// 旧入口 AllowWithRetryAfter 的探测分支同样不得把「拒绝却 wait=0」照抄返回
+// （#449 只修了组合入口的 probeAllow）——回退 WithOverCapRetryAfter 保守值。
+func TestKeyedLimiter_AllowWithRetryAfter_ZeroWait_FallsBackToRetryAfter(t *testing.T) {
+	const retryWait = 5 * time.Second
+	kl := NewKeyedLimiterOf[string](func() Limiter { return zeroWaitProber{} },
+		WithOverCapRetryAfter[string](retryWait))
+	defer kl.Close(context.Background())
+
+	wait, ok := kl.AllowWithRetryAfter("k")
+	if ok {
+		t.Fatal("恒拒限流器必须拒绝")
+	}
+	if wait != retryWait {
+		t.Fatalf("wait = %v, want %v（探测回 0 必须回退保守建议值，不得静默回 0）", wait, retryWait)
+	}
+}
