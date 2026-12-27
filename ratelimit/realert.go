@@ -116,12 +116,13 @@ func (r *Realert[K]) Alert(key K) (count int, ran bool) {
 		r.states[key] = st
 	}
 	st.count++
-	due := r.window <= 0 || st.count == 1 || stamp.Sub(st.reported) >= r.window
+	count = st.count // 锁内快照：解锁后不再读共享 state（并发 Alert 会继续自增）
+	due := r.window <= 0 || count == 1 || stamp.Sub(st.reported) >= r.window
 	if due {
 		st.reported = stamp
 	}
 	r.mu.Unlock()
-	return st.count, due
+	return count, due
 }
 
 // Forget 清掉某个 key 的记账（成功一次即清：计数与放行戳一并删除），
