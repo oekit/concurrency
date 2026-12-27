@@ -8,7 +8,7 @@
 ## 安装
 
 ```bash
-go get github.com/oekit/concurrency@v0.55.2
+go get github.com/oekit/concurrency@v0.55.3
 ```
 
 ## 这个仓库做什么
