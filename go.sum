@@ -1,5 +1,5 @@
-github.com/oekit/logx v0.19.3 h1:V2tw6R3gmI34LTQAwDjkX4sLo8tSQRxVbnWWsopsHoQ=
-github.com/oekit/logx v0.19.3/go.mod h1:aIxiaegg9jzyvXhGXNcjq7ljAdVC2ERUCHqGN+thui0=
+github.com/oekit/logx v0.20.0 h1:KiI/3hf4+axw0QT0cft2Surd9vMeuftNk8ZmapnWrLs=
+github.com/oekit/logx v0.20.0/go.mod h1:aIxiaegg9jzyvXhGXNcjq7ljAdVC2ERUCHqGN+thui0=
 github.com/oekit/pkg v0.93.2 h1:4oYDLY+xfLQeLbJubHlM1gvAIw+wdZKc83AZnuYig4o=
 github.com/oekit/pkg v0.93.2/go.mod h1:Cr6sJpBX2a0gAIgLa32+NY69h/UZtuN6L1ZdXtP9upo=
 golang.org/x/time v0.16.0 h1:vMb6ptszcQMkcwiRTAuNNU50gom6++Q/6gY2hDM6VDE=
