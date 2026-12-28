@@ -56,6 +56,18 @@ func TestBulkExecutor_InvalidParams(t *testing.T) {
 	}
 }
 
+// TestPeriodicalExecutor_TypedNilContainerPanics 钉住 #574：接口恒等判定挡不住
+// typed-nil TaskContainer，(*bulkContainer)(nil) 必须与无类型 nil 同判——构造期
+// 受控 panic，而不是构造成功后首次 Add 在容器调用上裸 nil-deref。
+func TestPeriodicalExecutor_TypedNilContainerPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewPeriodicalExecutor(typed-nil container) must panic at construction")
+		}
+	}()
+	NewPeriodicalExecutor(time.Second, (*bulkContainer)(nil))
+}
+
 func TestChunkExecutor_BytesTrigger(t *testing.T) {
 	tk := newManualTicker()
 	col := newCollector(8)
