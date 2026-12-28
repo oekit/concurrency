@@ -578,6 +578,10 @@ func TestShedder_CPUSampleFailures_Counted(t *testing.T) {
 // 采样计一次数并按 0 参与 EMA（fail-open 不变）；成功路径不计数。
 func TestRefreshCPUUsage_CountsFailures(t *testing.T) {
 	boom := errors.New("cgroup gone")
+	// #575：refreshCPUUsage 读写包级 cpuUsageVal（EMA 跨测试/跨 -count 残留），
+	// 先归零并在结束时恢复，保证 -count>=2 与同进程重复 run 可重入。
+	prevUsage := cpuUsageVal.Swap(0)
+	t.Cleanup(func() { cpuUsageVal.Store(prevUsage) })
 	before := CPUSampleFailures()
 	if next := refreshCPUUsage(func() (int64, error) { return 0, boom }); next != 0 {
 		t.Fatalf("failed sample must feed 0 into the EMA, got %d", next)
