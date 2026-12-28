@@ -42,9 +42,21 @@ func TestStripSensitiveQueryParams(t *testing.T) {
 			wantQuery: "",
 		},
 		{
-			name:      "case-fold variants stripped, camelCase is a distinct name",
-			raw:       "https://evil.example.com/x?ACCESS_TOKEN=t&PRIVATE_TOKEN=p&AccessToken=s&keep=1",
-			wantQuery: "AccessToken=s&keep=1", // EqualFold 只折大小写；无下划线驼峰是不同参数名，不误剥
+			name:      "case-fold variants stripped",
+			raw:       "https://evil.example.com/x?ACCESS_TOKEN=t&PRIVATE_TOKEN=p&keep=1",
+			wantQuery: "keep=1",
+		},
+		{
+			// #576：CamelCase 无下划线拼写此前被 EqualFold 整对放行（godoc
+			// 点名应剥），归一（去 '_'/'-' + 大小写折叠）后一律命中。
+			name:      "camelCase and kebab-case variants stripped",
+			raw:       "https://evil.example.com/x?AccessToken=s&accessToken=s2&access-token=s3&PRIVATE-TOKEN=p&keep=1",
+			wantQuery: "keep=1",
+		},
+		{
+			name:      "percent-encoded camelCase key stripped",
+			raw:       "https://evil.example.com/x?%41ccessToken=s&keep=1",
+			wantQuery: "keep=1",
 		},
 		{
 			name:      "percent-encoded key stripped",
