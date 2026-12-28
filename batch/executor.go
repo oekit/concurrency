@@ -1,6 +1,7 @@
 package batch
 
 import (
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -101,7 +102,7 @@ type PeriodicalExecutor struct {
 // NewPeriodicalExecutor 创建攒批执行器。interval 为批量触发周期（<=0 表示
 // 不设周期，仅容器主动要求或 Flush/Wait 驱动）；container 为攒批容器。
 func NewPeriodicalExecutor(interval time.Duration, container TaskContainer, opts ...BatchOption) *PeriodicalExecutor {
-	if container == nil {
+	if isNilTaskContainer(container) {
 		panic("batch: container must not be nil")
 	}
 	o := &batchOptions{now: time.Now}
@@ -120,6 +121,21 @@ func NewPeriodicalExecutor(interval time.Duration, container TaskContainer, opts
 	}
 	e.lastAdd.Store(o.now().UnixNano())
 	return e
+}
+
+// isNilTaskContainer 判断 container 是否为 nil（含 typed-nil）：接口恒等判定
+// 只挡无类型 nil，(*MyContainer)(nil) 会绕过守卫并在首次 Add 上懒 panic
+// （#574，与 #563/#534 同口径经 reflect 判定动态值）。
+func isNilTaskContainer(container TaskContainer) bool {
+	if container == nil {
+		return true
+	}
+	v := reflect.ValueOf(container)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	}
+	return false
 }
 
 // Add 收纳一个任务；容器要求立即 flush（AddTask 返回 true）时唤醒后台。
