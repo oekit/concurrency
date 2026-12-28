@@ -1,3 +1,9 @@
+## [v0.55.5] — 2026-12-28
+
+- batch：NewPeriodicalExecutor nil container 守卫补 typed-nil（#574）；shedding 测试可重入（-count>=2）（#575）；retry/httpx：StripSensitiveQueryParams 归一驼峰/kebab 键（#576）
+
+关联问题单：concurrency#574、concurrency#575、concurrency#576。
+
 ## [v0.55.4] — 2026-12-28
 
 - fix(ratelimit): Realert.Alert 锁内快照 count，消除解锁后读共享字段的 data race（#569）
