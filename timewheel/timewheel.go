@@ -110,7 +110,8 @@ func WithWheelTaskExecutor(exec func(task func())) WheelOption {
 //
 // task 内可安全重入 SetTimer/MoveTimer/RemoveTimer（自续订）：操作事件走
 // 非阻塞投递（eventCh 满时暂存溢出队列，任务返回后由循环重放，不丢事件，
-// #543）。HasTimer 是同步查询（等事件循环应答），task 内调用会与自身互等
+// #543；重放按投递总序进行，主队列恒先于溢出队列，#584）。HasTimer 是
+// 同步查询（等事件循环应答），task 内调用会与自身互等
 // ——事件循环被该任务占住，请勿在 task 内调用。
 //
 // 已到期未触发的任务在 Close 后丢弃（不保证触发）；配置执行器时以「交付给
@@ -127,6 +128,12 @@ type TimingWheel struct {
 	// 事件循环忙（例如正在同步执行到期任务）且 eventCh 缓冲已满时，send 把
 	// 事件转存到无界溢出队列并置位 overflowCh，由循环稍后重放——调用方永不
 	// 阻塞在缓冲满上（#543：任务内自续订 SetTimer 与事件循环互等死锁）。
+	//
+	// 总序约束（#584）：所有 send 在 overflowMu 内决定入队目标，且 overflow
+	// 非空时新事件一律追加到 overflow（不再向 eventCh 投递）⇒ 任何时刻
+	// eventCh 中的待处理事件都早于 overflow 中的待处理事件；drainOverflow
+	// 重放时先排空 eventCh 再取 overflow 批次，两路相对序与投递序一致（已
+	// Remove 的定时器不会被更早投递的 SetTimer 复活，反之亦然）。
 	overflowMu sync.Mutex
 	overflow   []opEvent
 	overflowCh chan struct{}
@@ -256,20 +263,29 @@ func (tw *TimingWheel) checkKey(key any) {
 // 缺省态到期任务，而任务内重入 SetTimer 自续订——经典用法）；此时转存到
 // 无界溢出队列并通知事件循环稍后重放，任务得以返回、循环继续消费，不再与
 // 自己的任务永久互等。
+//
+// 入队决策在 overflowMu 内完成（#584）：overflow 非空时新事件一律追加到
+// overflow（即使 eventCh 已有空位），维持「eventCh 中任何待处理事件都早于
+// overflow 中任何待处理事件」的不变式；overflow 为空时才尝试非阻塞投递
+// eventCh，缓冲满则追加 overflow。决策与入队同处一个临界区，两路之间不会
+// 产生顺序倒置（后投递的 RemoveTimer 不会先于更早的 SetTimer 被处理，反之
+// 亦然）。锁只护卫入队（一次 append 或非阻塞 channel 发送），时间轮状态
+// 仍由事件循环单线程无锁访问。
 func (tw *TimingWheel) send(ev opEvent) {
-	select {
-	case tw.eventCh <- ev:
-		return
-	case <-tw.stopCh:
-		return
-	default:
-	}
 	tw.overflowMu.Lock()
 	select {
 	case <-tw.stopCh:
 		tw.overflowMu.Unlock()
 		return
 	default:
+	}
+	if len(tw.overflow) == 0 {
+		select {
+		case tw.eventCh <- ev:
+			tw.overflowMu.Unlock()
+			return
+		default:
+		}
 	}
 	tw.overflow = append(tw.overflow, ev)
 	tw.overflowMu.Unlock()
@@ -309,12 +325,39 @@ func (tw *TimingWheel) loop() {
 // drainOverflow 重放溢出队列中的全部待处理事件（事件循环内调用）。
 // 每批在锁内取走当前队列、锁外逐条处理，处理期间新到的事件由下一轮
 // drainOverflow 或 overflowCh 通知接手，不丢事件。
+//
+// 总序（#584）：eventCh 中的待处理事件恒早于 overflow 中的事件（见 send
+// 的不变式），因此重放先逐条排空 eventCh 再取 overflow 批次，两路相对序
+// 与投递序一致；overflow 非空期间 send 不再向 eventCh 投递，主队列排空
+// 过程产出有限、必定终止。持锁复查 len(eventCh)==0 阻止并发投递在「判空
+// 之后、取批之前」向主队列插入事件（send 的 eventCh 投递同样在 overflowMu
+// 内，持锁期间不会新增）。
 func (tw *TimingWheel) drainOverflow() {
+	// 溢出队列为空（陈旧通知）：没有待重放批次，主队列事件由 loop 的常规
+	// select 分支处理，直接返回。
+	tw.overflowMu.Lock()
+	hasOverflow := len(tw.overflow) > 0
+	tw.overflowMu.Unlock()
+	if !hasOverflow {
+		return
+	}
 	for {
+		// 主队列中的待处理事件恒早于溢出队列：先逐条处理（有限）
+		select {
+		case ev := <-tw.eventCh:
+			tw.handleOp(ev)
+			continue
+		default:
+		}
 		tw.overflowMu.Lock()
 		if len(tw.overflow) == 0 {
 			tw.overflowMu.Unlock()
 			return
+		}
+		if len(tw.eventCh) > 0 {
+			// 持锁期间主队列仍有更早的待处理事件（并发投递）：先回去处理
+			tw.overflowMu.Unlock()
+			continue
 		}
 		batch := tw.overflow
 		tw.overflow = nil
@@ -322,6 +365,7 @@ func (tw *TimingWheel) drainOverflow() {
 		for _, ev := range batch {
 			tw.handleOp(ev)
 		}
+		return
 	}
 }
 
