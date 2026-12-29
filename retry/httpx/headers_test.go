@@ -97,3 +97,16 @@ func TestRetryableWithHeaders_CustomSource(t *testing.T) {
 		t.Fatal("custom header source without signals must not be retryable")
 	}
 }
+
+// TestRetryableWithHeaders_TypedNilHeader 钉住 concurrency#588：
+// (*http.Header)(nil) 必须与无类型 nil 同判（等价 Retryable）——接口恒等
+// 判定放行 typed-nil 后，403 路径的 h.Get 是 nil 指针值方法调用，直接 panic。
+func TestRetryableWithHeaders_TypedNilHeader(t *testing.T) {
+	var typedNil *http.Header
+	if httpx.RetryableWithHeaders(403, typedNil) {
+		t.Fatal("403 + typed-nil header = true, want false（等价 Retryable(403)）")
+	}
+	if !httpx.RetryableWithHeaders(503, typedNil) {
+		t.Fatal("503 + typed-nil header = false, want true（等价 Retryable(503)）")
+	}
+}
