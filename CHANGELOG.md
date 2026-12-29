@@ -1,3 +1,9 @@
+## [v0.55.6] — 2026-12-29
+
+- timewheel 主队列与 overflow 队列重放总序与投递顺序一致，修复已 Remove 定时器被更早 SetTimer 复活（#584）
+
+关联问题单：concurrency#584。
+
 ## [v0.55.5] — 2026-12-28
 
 - batch：NewPeriodicalExecutor nil container 守卫补 typed-nil（#574）；shedding 测试可重入（-count>=2）（#575）；retry/httpx：StripSensitiveQueryParams 归一驼峰/kebab 键（#576）
