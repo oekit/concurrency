@@ -1,3 +1,9 @@
+## [v0.55.7] — 2026-12-30
+
+- httpx 与 KeyedLimiterOf 登记入口 nil 判定改反射拦 typed-nil（#588）
+
+关联问题单：concurrency#588。
+
 ## [v0.55.6] — 2026-12-29
 
 - timewheel 主队列与 overflow 队列重放总序与投递顺序一致，修复已 Remove 定时器被更早 SetTimer 复活（#584）
