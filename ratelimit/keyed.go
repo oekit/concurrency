@@ -450,7 +450,7 @@ func (kl *KeyedLimiterOf[K]) AllowWithRetryAfter(key K) (wait time.Duration, ok 
 // Replace 将指定 key 的限流器替换为新实例（速率热更）。
 // 换桶即新配额，桶内余量归零（调用方接受）。
 //
-// 返回 true 表示已登记/已替换；false 表示 l 为 nil 或**容量护栏拒绝**——
+// 返回 true 表示已登记/已替换；false 表示 l 为 nil（含 typed-nil，#588）或**容量护栏拒绝**——
 // key 未登记且表满时与 Create 同款走护栏（先回收空闲条目，仍满拒绝并计
 // 一次 OverCapHits，#252）：四个登记入口的护栏必须一视同仁，否则速率热更/
 // 配置下发路径为外部输入驱动的新 key 建桶时，表可无限涨过 WithMaxEntries，
@@ -461,7 +461,7 @@ func (kl *KeyedLimiterOf[K]) AllowWithRetryAfter(key K) (wait time.Duration, ok 
 // 下次调用会因「未登记元数据」重建一次。速率热更口径请统一走 WithRate 家族
 // （ReplaceIfChanged / AllowWithRate，#141），元数据才是事实单源。
 func (kl *KeyedLimiterOf[K]) Replace(key K, l Limiter) bool {
-	if l == nil {
+	if isNilInterface(l) {
 		return false
 	}
 	kl.reg.Lock()
@@ -484,14 +484,14 @@ func (kl *KeyedLimiterOf[K]) Replace(key K, l Limiter) bool {
 //     一次 OverCapHits）；
 //   - key 已登记但此前走 Create/Replace（无元数据）：视为变更，换桶并登记元数据；
 //   - rate <= 0：panic（对齐 NewSlidingWindow「配置错误启动即暴露」——负号漏
-//     不能静默变成恒拒桶）；l 为 nil：返回 false（对齐 Create/Replace 拒 nil）。
+//     不能静默变成恒拒桶）；l 为 nil（含 typed-nil，#588）：返回 false（对齐 Create/Replace 拒 nil）。
 //
 // 惰性构造（只在真正需要换桶时才建新桶）见 AllowWithRate。
 func (kl *KeyedLimiterOf[K]) ReplaceIfChanged(key K, rate int64, l Limiter) bool {
 	if rate <= 0 {
 		panic(fmt.Sprintf("ratelimit: ReplaceIfChanged rate must be > 0, got %d", rate))
 	}
-	if l == nil {
+	if isNilInterface(l) {
 		return false
 	}
 	kl.reg.Lock()
@@ -721,14 +721,14 @@ func (kl *KeyedLimiterOf[K]) CurrentRate(key K) (rate int64, ok bool) {
 // Create 在容量护栏内原子登记新 key 的限流器（[#33](https://github.com/oekit/concurrency/issues/33)）：
 // 表满先回收空闲条目（与 Allow 建桶路径同一 sweep-on-pressure），仍满返回 false 并计一次
 // OverCapHits。已登记的 key 返回 false 且**不覆盖**——速率热更请走 Replace（换桶不该被
-// 护栏卡住）。l 为 nil 返回 false。
+// 护栏卡住）。l 为 nil（含 typed-nil，#588）返回 false。
 //
 // 与 NewKeyedLimiterByFunc 互补：Get 的 factory 已在库锁之外调用（锁序修复），
 // 但同一 key 并发未命中时可能多次调用 factory；「每次调用传入当前配置速率」的
 // 消费方（Nacos/DB 热更即时生效）仍应外部构造桶后用 Create 登记 / Replace 热更，
 // 配额回收与护栏都留在库内。
 func (kl *KeyedLimiterOf[K]) Create(key K, l Limiter) bool {
-	if l == nil {
+	if isNilInterface(l) {
 		return false
 	}
 	kl.reg.Lock()
