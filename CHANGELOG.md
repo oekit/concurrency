@@ -1,3 +1,9 @@
+## [v0.55.8] — 2026-12-31
+
+- retry.Wait 对 nil ctx 按 context.Background() 归一，不再 panic（#595）
+
+关联问题单：concurrency#595。
+
 ## [v0.55.7] — 2026-12-30
 
 - httpx 与 KeyedLimiterOf 登记入口 nil 判定改反射拦 typed-nil（#588）
