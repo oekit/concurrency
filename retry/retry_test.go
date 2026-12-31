@@ -829,6 +829,15 @@ func TestWait_CancelPrompt(t *testing.T) {
 	}
 }
 
+// TestWait_NilContextNormalized #595 回归：Wait(nil, d) 按 Background 归一，
+// 等满 d 返回 nil——同包 Do/DoValue/Poll 均已归一为 Background，唯 Wait 漏掉
+// 归一，select 求值 ctx.Done() 时 nil 解引用 panic。
+func TestWait_NilContextNormalized(t *testing.T) {
+	if err := Wait(nil, time.Millisecond); err != nil { //nolint:staticcheck // SA1012 契约：nil ctx 按 Background 处理（#595 测试目标）
+		t.Fatalf("Wait(nil, d) 应归一为 Background 并返回 nil，got %v", err)
+	}
+}
+
 // TestSaturatedBackoff 饱和指数退避（#362 导出，原 async/supervise.go
 // restartBackoff 的公式面用例随单源迁移至此）：指数翻倍封顶 / 固定档 /
 // 立即档 / 直接封顶 / 溢出饱和。

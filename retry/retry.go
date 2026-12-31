@@ -452,7 +452,10 @@ func Poll(ctx context.Context, interval, timeout time.Duration, cond func() (boo
 // d <= 0 时 timer 即时触发，效果为「探测一次 ctx 后立即返回 nil」——需要
 // 对非正间隔设护栏的循环（防忙轮询）请在调用侧自管（参照 Poll 对 interval<=0
 // 的 panic 口径）。与 time.Sleep 的差异：可被 ctx 取消即时打断，不等满 d。
+//
+// ctx 为 nil 视为 context.Background()（与 Do/DoValue/Poll 同口径，#595）。
 func Wait(ctx context.Context, d time.Duration) error {
+	ctx = contextx.OrBackground(ctx)
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
