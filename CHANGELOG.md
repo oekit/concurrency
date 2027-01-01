@@ -1,3 +1,7 @@
+## [v0.55.9] — 2027-01-01
+
+- 矩阵依赖地板对齐：logx v0.20.1 → v0.20.2；无 API 变更
+
 ## [v0.55.8] — 2026-12-31
 
 - retry.Wait 对 nil ctx 按 context.Background() 归一，不再 panic（#595）
