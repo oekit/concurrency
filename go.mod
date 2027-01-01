@@ -7,4 +7,4 @@ require (
 	golang.org/x/time v0.16.0
 )
 
-require github.com/oekit/logx v0.20.1
+require github.com/oekit/logx v0.20.2
