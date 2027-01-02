@@ -8,7 +8,7 @@
 ## 安装
 
 ```bash
-go get github.com/oekit/concurrency@v0.55.9
+go get github.com/oekit/concurrency@v0.56.0
 # timertask 系列并回后随根模块提供（子包 github.com/oekit/concurrency/timertask 等）；
 # 需要 Redis 形态（嵌套模块，按需引入，go-redis 隔离在该模块内）：
 go get github.com/oekit/concurrency/timertask/redis@v0.1.0
