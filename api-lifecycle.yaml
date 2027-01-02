@@ -46,6 +46,13 @@
 #   计数单位是「消费方仓数」+「import 文件数」，两个数都写进 reason。
 
 
+# ★ 嵌套模块 timertask/redis **不在本清单里**：它自带 go.mod（module
+#   github.com/oekit/concurrency/timertask/redis）与 timertask/redis/vX.Y.Z
+#   tag 线，是独立模块，独立成册（timertask/redis/api-lifecycle.yaml）；
+#   本清单只登记 concurrency 根模块的包（含 2027-01-02 自 oekit/timertask
+#   并回 concurrency#608 的 timertask / timertask/cron / timertask/local 与
+#   internal 包）。
+
 version: 1
 
 packages:
@@ -133,6 +140,32 @@ packages:
     level: Stable
     since: v0.44.0
     reason: 同步原语族（KeyedMutex/Slot/FanIn/Gate）——Slot.Panicked 字段删除那轮 breaking（v0.7.0 起由 Slot.Err 承载 *async.PanicError）已公告完成，判据面此后冻结。实测跨仓消费方 6 个仓（17 处 import；bianque-git 5 处、jumpserver-exec-git 5 处、yi-argus-service 3 处、oagentkit-llm 2 处、oagentkit-rag 1 处）。
+
+  # ── timertask 系列（2027-01-02 自 oekit/timertask 并回 concurrency#608）──
+  # 新 import 路径（github.com/oekit/concurrency/timertask/…）首个落地发布为
+  # v0.56.0；定级沿用原 timertask 清单（全 Experimental）。旧顶层模块
+  # github.com/oekit/timertask 冻结 v0.6.11，旧路径承诺起点不再延续到本清单。
+  - pkg: timertask
+    level: Experimental
+    since: v0.56.0
+    reason: 定时任务调度门面（Task/Send 入队、DeliveryAtLeastOnce/AtMostOnce 双投递语义、BackendConfig Redis/Local 双后端接线；Task.TraceID 透传槽位 + WithTraceExtractor/WithTraceBridge）。2027-01-02 自 oekit/timertask 根模块并回 concurrency#608，作为 concurrency/timertask 子包（import github.com/oekit/concurrency/timertask），代码原样迁移、导出面零改动；旧顶层模块冻结 v0.6.11。实测旧路径跨仓消费方 2 个仓（bianque 7 处、yi-bianque-service 9 处 import 文件），新路径暂无消费方；定级沿用原清单 Experimental（零生产承诺，升级风险自负）。破坏史：根包导出面自原 v0.1.0 落地无已公告 breaking；并回后新路径首次落地发布 v0.56.0（口径书第二节：从未 breaking 取首次落地版本；旧 v0.1.0 属旧模块路径）⇒ since 取 v0.56.0。
+  - pkg: timertask/cron
+    level: Experimental
+    since: v0.56.0
+    reason: 动态 cron 装配子包（Plan{ID,Spec,Fingerprint,Enabled} 期望集 + Reconcile 指纹 diff 增量重装、Upsert/Remove 运行期单条增改删、Mutex 最小契约 + LocalMutex slot 认领语义、RetryBudget.LockTTL 锁 TTL 预算公式单源、RunRecord/Ledger 运行台账；触发引擎复用同模块 local.Scheduler 既有基建）。2027-01-02 自 oekit/timertask 的 cron 子包并回 concurrency#608（import github.com/oekit/concurrency/timertask/cron），代码原样迁移、导出面零改动；旧路径冻结 v0.6.11。实测旧路径跨仓消费方 0 个仓 0 个 import 文件（仅同模块内部消费），新路径暂无消费方；沿用原清单 Experimental。破坏史：自原 v0.2.23 落地无已公告 breaking（原 v0.6.0 local.Clock BREAKING 落 local 包，cron 仅测试注入面随迁）⇒ 新路径首次落地发布 v0.56.0，since 取 v0.56.0。
+  - pkg: timertask/internal/gosafe
+    level: Experimental
+    since: v0.56.0
+    reason: internal goSafe 统一出口（timertask 根包/local/cron 三包的历史三份拷贝收敛单源 #168，实现体委托 pkg/gosafe.Go，pkg#628）。internal/ 包：Go 编译期即禁止模块外 import，外部消费方恒为 0 ⇒ 按口径书「internal/ 内部件默认 Experimental」定级。2027-01-02 自 oekit/timertask/internal/gosafe 随并回迁入 concurrency#608（import 前缀改为 github.com/oekit/concurrency/timertask/internal/gosafe），代码原样迁移；since 按口径书取新路径首次落地发布版 v0.56.0。
+  - pkg: timertask/internal/reconcile
+    level: Experimental
+    since: v0.56.0
+    reason: internal Reconcile 共享骨架单源（local 按业务键 / cron 按计划 ID 两层对账的逐行对应 fail-closed 校验收敛 #261，对账语义变更自此只改一处）。internal/ 包：外部不可 import、消费方恒为 0 ⇒ 按口径书定级 Experimental。2027-01-02 自 oekit/timertask/internal/reconcile 随并回迁入 concurrency#608（import 前缀改为 github.com/oekit/concurrency/timertask/internal/reconcile），代码原样迁移；since 按口径书取新路径首次落地发布版 v0.56.0。
+  - pkg: timertask/local
+    level: Experimental
+    since: v0.56.0
+    reason: 本地/内存调度器（Scheduler 全集：ScheduleFor/UnscheduleFor/Reconcile 期望集收敛、cron 表达式解析复用 pkg/timex/cron、catch-up、并发度控制、假时钟注入面 local.Clock/Timer/SystemClock/FakeClock）。2027-01-02 自 oekit/timertask 的 local 子包并回 concurrency#608（import github.com/oekit/concurrency/timertask/local），代码原样迁移、导出面零改动；旧路径冻结 v0.6.11。实测旧路径跨仓消费方 2 个仓（yi-argus-service 4 处、yi-kubuddy-service 2 处 import 文件），新路径暂无消费方；定级沿用原清单 Experimental。破坏史：原 v0.5.0/v0.5.1 local.Clock 增 NewTimer 与 v0.6.0 local.Clock 归一 timex.Clock BREAKING 属旧路径历史；新路径首次落地发布 v0.56.0（口径书：从未在新路径 breaking 取首次落地版本）⇒ since 取 v0.56.0。
+
   - pkg: timewheel
     level: Experimental
     since: v0.44.0

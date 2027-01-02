@@ -74,6 +74,14 @@ jobs:
         with:
           python-version: '3.12'
       - name: 门禁判据（清单 ↔ 包注释 ↔ 生产包集合）
-        run: python3 "$GATE_DIR/scripts/api_lifecycle_gate.py" --repo .
+        # 根模块 + 1 个嵌套模块（timertask/redis；2027-01 自 oekit/timertask 并回，
+        # module github.com/oekit/concurrency/timertask/redis 独立 go.mod／tag 线，
+        # 独立成册 timertask/redis/api-lifecycle.yaml）——嵌套模块各自一次门禁调用。
+        run: |
+          set -euo pipefail
+          for mod in . timertask/redis; do
+            echo "::notice::检查模块：$mod"
+            python3 "$GATE_DIR/scripts/api_lifecycle_gate.py" --repo "$mod"
+          done
       - name: 判据自测（门禁自己抓得住各类漂移）
         run: python3 "$GATE_DIR/scripts/api_lifecycle_gate_selftest.py"

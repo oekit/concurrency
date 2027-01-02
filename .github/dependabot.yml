@@ -28,3 +28,13 @@ updates:
       all-deps:
         patterns:
           - "*"
+  # 嵌套模块必须单独登记（只登记根模块时 dependabot 不会扫嵌套 go.mod）：
+  # timertask/redis（2027-01 自 oekit/timertask 迁入；go-redis/miniredis 隔离在此模块）。
+  - package-ecosystem: gomod
+    directory: /timertask/redis
+    schedule:
+      interval: weekly
+    groups:
+      all-deps:
+        patterns:
+          - "*"

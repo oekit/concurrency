@@ -4,7 +4,7 @@
 > 当前版本：`v0.55.9` · module：`github.com/oekit/concurrency` · org：[oekit = Open Easy Kit](https://oekit.github.io)
 
 ## 本仓包含
-`async/`、`async/supervisor/`、`batch/`、`breaker/`、`budget/`、`drain/`、`fairness/`、`fanout/`、`gopool/`、`group/`、`loop/`、`poll/`、`progress/`、`ratelimit/`、`retry/`、`retry/httpx/`、`shedding/`、`singleflight/`、`syncx/`、`timewheel/`、`window/`
+`async/`、`async/supervisor/`、`batch/`、`breaker/`、`budget/`、`drain/`、`fairness/`、`fanout/`、`gopool/`、`group/`、`loop/`、`poll/`、`progress/`、`ratelimit/`、`retry/`、`retry/httpx/`、`shedding/`、`singleflight/`、`syncx/`、`timertask/`（含 `cron/`、`local/`、`internal/gosafe/`、`internal/reconcile/`；2027-01 自 oekit/timertask 并回）、`timertask/redis/`（**嵌套模块** `github.com/oekit/concurrency/timertask/redis`：Redis 后端 + 分片 + 可靠投递）、`timewheel/`、`window/`
 
 ## 硬规则速览（全矩阵适用）
 

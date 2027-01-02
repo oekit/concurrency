@@ -9,6 +9,9 @@
 
 ```bash
 go get github.com/oekit/concurrency@v0.55.9
+# timertask 系列并回后随根模块提供（子包 github.com/oekit/concurrency/timertask 等）；
+# 需要 Redis 形态（嵌套模块，按需引入，go-redis 隔离在该模块内）：
+go get github.com/oekit/concurrency/timertask/redis@v0.56.0
 ```
 
 ## 这个仓库做什么
@@ -35,6 +38,10 @@ go get github.com/oekit/concurrency@v0.55.9
 | `singleflight` | 并发去重（同 key 合并为一次调用） |
 | `group` | 并发分组编排；`Group.All()` 聚合读面——排空路径丢弃的多 Actor 错误不再读后即弃（两台 server 同时 listen 失败时第二个错误此前永久消失）|
 | `progress` | 多阶段进度追踪 |
+| `timertask` | **分片定时任务门面**（`Task`/`Send` 入队、`DeliveryAtLeastOnce`/`DeliveryAtMostOnce` 双投递语义、`BackendConfig` Redis/Local 双后端接线；根包含通用类型与本地纯内存后端 `LocalBackend`，零 Redis 依赖；v0.56.0 起自 oekit/timertask 并回，import `github.com/oekit/concurrency/timertask`）|
+| `timertask/cron` | **动态 cron 装配**（`Plan` 期望集 + `Reconcile` 指纹 diff 增量重装、运行期单条 Upsert/Remove、`Mutex` 最小契约 + `LocalMutex` slot 认领语义、`RetryBudget.LockTTL` 锁 TTL 预算公式单源、`RunRecord`/`Ledger` 运行台账；触发引擎复用同模块 `local.Scheduler`）|
+| `timertask/local` | **本地 cron 调度器**（`ScheduleFor`/`UnscheduleFor`/`Reconcile` 期望集收敛、cron 表达式解析复用 `pkg/timex/cron`、`CatchUp` 补跑、并发度控制、假时钟注入面 `local.Clock`/`Timer`/`SystemClock`/`FakeClock`；零外部中间件、零 Redis 依赖）|
+| `timertask/redis` | **Redis 分布式延迟任务后端**（嵌套模块 `github.com/oekit/concurrency/timertask/redis`，独立 go.mod／tag 线隔离 go-redis 依赖；4 个生产 Lua 脚本 EVAL 原子语义——入队/取任务、租约领取、可见性超时重投、死信 Ack + 分片/心跳/可靠投递租约，按需引入）|
 
 ## 快速使用
 
@@ -68,7 +75,7 @@ err := retry.Do(ctx, retry.Config{}, func(attempt int) error {
 
 - 需要日志记录 panic → 配合 [logx](https://github.com/oekit/logx) 的 `SetPanicHandler`
 - 需要进程内缓存/去重合并的高级组合 → [data](https://github.com/oekit/data)
-- 本仓为 L0 基础件：矩阵内依赖 `pkg`（微工具集）与 `logx`（v0.46.0 起，drain 的留痕门面；此前零矩阵内依赖，第三方仅 golang.org/x/time）
+- 本仓为 L0 基础件：矩阵内依赖 `pkg`（微工具集）与 `logx`（v0.46.0 起，drain 的留痕门面；此前零矩阵内依赖，第三方仅 golang.org/x/time）；`timertask/redis` 为独立嵌套模块，`logx`／go-redis 等依赖隔离在该模块内，根模块不引 redis 依赖
 
 
 ## 矩阵总览（23 活跃模块，自动生成）
