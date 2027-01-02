@@ -8,7 +8,7 @@
 //   - 生命周期遵循本仓硬规则：Close(ctx) error 幂等关闭。
 //
 // 与 timertask 仓的分工：本包是纯进程内延迟调度（无持久化、无分布式分片）；
-// 需要持久化/死信/分片认领请用 github.com/oekit/timertask。
+// 需要持久化/死信/分片认领请用 github.com/oekit/concurrency/timertask。
 //
 // 用法:
 //

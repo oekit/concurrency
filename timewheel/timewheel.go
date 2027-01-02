@@ -116,7 +116,7 @@ func WithWheelTaskExecutor(exec func(task func())) WheelOption {
 //
 // 已到期未触发的任务在 Close 后丢弃（不保证触发）；配置执行器时以「交付给
 // 执行器」为已触发界（见 WithWheelTaskExecutor 的调度语义）。需要持久化/
-// 重试语义请用 github.com/oekit/timertask。
+// 重试语义请用 github.com/oekit/concurrency/timertask。
 type TimingWheel struct {
 	interval time.Duration
 	numSlots int
