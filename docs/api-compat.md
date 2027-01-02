@@ -79,6 +79,17 @@ breaking = 改已有导出符号的签名 / 改可观测语义 / 改默认值 / 
 
 本仓当前**零条**符号级退役登记：`async.PanicError.ErrorLegacy`（`since: v0.49.0` / `remove: v0.50.0`）的退役登记已随 **v0.51.0** 的删除动作同步移除（concurrency#504）——v0.49.0 的 `Error()` 文案补 %T 类型段是 Stable 包的跨 minor 可观测语义变更，旧文案形态以该符号保留**一个 minor 的兼容期**，到期（v0.50.0）随删除动作走 BREAKING + CHANGELOG；退出路径 = 删符号 + 同步移除登记。下次有退役时按四件套重新登记。
 
+## timertask 并回（2027-01-02 · concurrency#608）
+
+原顶层模块 `github.com/oekit/timertask` 并回本仓：根包与 `cron/`、`local/`、
+`internal/gosafe/`、`internal/reconcile/` 成为 `timertask/` 子包（import 前缀
+`github.com/oekit/concurrency/timertask`），在 `api-lifecycle.yaml` 登记为
+Experimental（`since: v0.56.0`——新 import 路径首次落地发布版；旧顶层模块冻结
+v0.6.11）；`timertask/redis` 仍是独立嵌套模块（module
+`github.com/oekit/concurrency/timertask/redis`，tag 线
+`timertask/redis/vX.Y.Z`），独立成册于 `timertask/redis/api-lifecycle.yaml`，
+不登记在根清单。
+
 ## 门禁怎么跑
 
 ```bash
