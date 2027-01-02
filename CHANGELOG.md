@@ -1,3 +1,15 @@
+## [timertask/redis/v0.1.0] — 2027-01-02
+
+- BREAKING：`timertask` 并回 `concurrency`——作为 `concurrency/timertask` 子包（`timertask/cron`、`timertask/local`、`timertask/internal/*` 同迁，import 前缀 `github.com/oekit/timertask` → `github.com/oekit/concurrency/timertask`）；原 `timertask/redis` 嵌套模块迁为 `concurrency/timertask/redis`（新模块路径 `github.com/oekit/concurrency/timertask/redis`，本 train 首发 `timertask/redis/v0.1.0`，go-redis 仍隔离在嵌套模块）；API/行为逐字不变、依赖零新增（timertask 根仅依赖 pkg）；旧顶层模块 `github.com/oekit/timertask` 冻结在 v0.6.11，不再发版（#608）。
+
+关联问题单：concurrency#608。
+
+## [v0.56.0] — 2027-01-02
+
+- BREAKING：`timertask` 并回 `concurrency`——作为 `concurrency/timertask` 子包（`timertask/cron`、`timertask/local`、`timertask/internal/*` 同迁，import 前缀 `github.com/oekit/timertask` → `github.com/oekit/concurrency/timertask`）；原 `timertask/redis` 嵌套模块迁为 `concurrency/timertask/redis`（新模块路径 `github.com/oekit/concurrency/timertask/redis`，本 train 首发 `timertask/redis/v0.1.0`，go-redis 仍隔离在嵌套模块）；API/行为逐字不变、依赖零新增（timertask 根仅依赖 pkg）；旧顶层模块 `github.com/oekit/timertask` 冻结在 v0.6.11，不再发版（#608）。
+
+关联问题单：concurrency#608。
+
 ## [v0.55.9] — 2027-01-01
 
 - 矩阵依赖地板对齐：logx v0.20.1 → v0.20.2；无 API 变更
