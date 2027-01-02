@@ -157,8 +157,8 @@ const (
 )
 
 // config 是延迟任务的通用配置。
-// Clock 是时钟抽象（[#78](https://github.com/oekit/timertask/issues/78)、
-// [#152](https://github.com/oekit/timertask/issues/152)）：LocalBackend 与 Redis
+// Clock 是时钟抽象（旧 timertask 仓 #78、
+// #152）：LocalBackend 与 Redis
 // 后端的时间判断都走本接口，注入假时钟后「到点触发」场景不必真睡即可断言。
 // 与 local.Clock 同形（local 经别名归一到本定义，单一事实源）。
 type Clock interface {
@@ -187,8 +187,8 @@ type config struct {
 	traceBridge    func(ctx context.Context, traceID string) context.Context
 }
 
-// WithClock 注入时钟（[#78](https://github.com/oekit/timertask/issues/78)、
-// [#152](https://github.com/oekit/timertask/issues/152)）：LocalBackend 的时间
+// WithClock 注入时钟（旧 timertask 仓 #78、
+// #152）：LocalBackend 的时间
 // 判断（CreateTime 缺省、扫描触发点）与 Redis 后端的时间判断（到点扫描、
 // 租约 deadline、回扫、死信 score）都改走注入时钟，测试可注入 FakeClock
 // 断言「到点触发」而不必真睡。nil/缺省取 SystemClock{}。与 local/scheduler
