@@ -36,7 +36,7 @@
 # （redis 对父模块仅消费 Handler/TimerTaskOption 面）；redis/v0.5.9 为旧路径
 # 最后发布。2027-01-02 并回 concurrency#608 后 module 路径改为
 # github.com/oekit/concurrency/timertask/redis，新路径首个落地发布版为
-# timertask/redis/v0.56.0（发版与 tag 由主控执行）⇒ since 取 v0.56.0
+# timertask/redis/v0.1.0（新嵌套 tag 线首发，2027-01-02）⇒ since 取 v0.1.0
 # （原 v0.2.0 是旧路径首发，旧顶层模块冻结 v0.6.11）。
 
 version: 1
@@ -45,8 +45,8 @@ packages:
   # ── Experimental（1 个）：本模块生产消费方为零/沿用原清单，按口径书默认 Experimental ──
   - pkg: .
     level: Experimental
-    since: v0.56.0
-    reason: Redis 分布式定时任务后端（嵌套模块根包，包名 redis：4 个生产 Lua 脚本的 EVAL 原子语义——入队/取任务、租约领取、可见性超时重投、死信 Ack；at-least-once/at-most-once 双投递语义与父包 BackendConfig 接线；真 Redis integration job 覆盖租约时序与并发零双领）。2027-01-02 自 oekit/timertask/redis 并回 concurrency#608，迁至 concurrency/timertask/redis（module github.com/oekit/concurrency/timertask/redis），代码原样迁移、导出面零改动；旧模块路径冻结（原 timertask/redis/v0.5.9 为最后发布）。实测旧路径跨仓消费方 2 个仓（bianque 2 处、yi-bianque-service 2 处 import 文件），新路径暂无消费方；定级沿用原清单 Experimental（零生产承诺，升级风险自负）。破坏史：自原 redis/v0.2.0 拆分首发以来版本线无已公告 breaking（redis/v0.5.0 纯版本号 + 地板、API 与行为零变化）；并回后新路径首次落地发布 timertask/redis/v0.56.0 ⇒ since 取 v0.56.0。
+    since: v0.1.0
+    reason: Redis 分布式定时任务后端（嵌套模块根包，包名 redis：4 个生产 Lua 脚本的 EVAL 原子语义——入队/取任务、租约领取、可见性超时重投、死信 Ack；at-least-once/at-most-once 双投递语义与父包 BackendConfig 接线；真 Redis integration job 覆盖租约时序与并发零双领）。2027-01-02 自 oekit/timertask/redis 并回 concurrency#608，迁至 concurrency/timertask/redis（module github.com/oekit/concurrency/timertask/redis），代码原样迁移、导出面零改动；旧模块路径冻结（原 timertask/redis/v0.5.9 为最后发布）。实测旧路径跨仓消费方 2 个仓（bianque 2 处、yi-bianque-service 2 处 import 文件），新路径暂无消费方；定级沿用原清单 Experimental（零生产承诺，升级风险自负）。破坏史：自原 redis/v0.2.0 拆分首发以来版本线无已公告 breaking（redis/v0.5.0 纯版本号 + 地板、API 与行为零变化）；并回后新路径首次落地发布 timertask/redis/v0.1.0（新嵌套 tag 线首发）⇒ since 取 v0.1.0。
 
 # 本波无 Deprecated 包，也无已标 // Deprecated: 的导出符号——symbols 段留空。
 symbols:
